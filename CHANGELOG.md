@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Fixed: long private answers arrive in full. When an answer does not fit in one Discord message, it now comes as several private messages in order, with the proposed draft and its buttons in a message of their own after the note. The same applies to the DM sent when an answer is late. On a Reply as card, a long Discuss answer follows the draft, no longer cut off.
+- Changed: your agent can answer the same ask again. Privately with buttons while Discord's private window is open, then by DM, for up to 24 hours.
+- New: every draft card says where Post will go, in a line above the buttons.
 - Migration: nothing to do; see [docs/migrating.md](docs/migrating.md).
 
 ## 2.3.0

@@ -110,6 +110,7 @@ export async function handleSendCommand(interaction: ReplyCommandLike, deps: Sen
     const authorName = displayNameOf(msg, resolvedMember);
     const channelName = interactionChannelName(interaction, deps.rawChannelNames) ?? cleanChannelName(await deps.channelName(channelId).catch(() => null)) ?? 'this-channel';
     const id = deps.newId();
+    const rightClick = { followUp: (o: { content: string; allowedMentions?: { parse: string[] } }) => (interaction as any).followUp(o), startedAt: interaction.createdTimestamp ?? (deps.now ?? Date.now)(), targetMessageId: msg.id, targetAuthorName: authorName };
     deps.agentQueue.add({
       id, channelId, guildId, channelName,
       question: `${identity.owner_name} sent you a message with the right-click "${identity.send_command}". Answer her privately; propose one message for the channel only if one would help.`,
@@ -121,9 +122,10 @@ export async function handleSendCommand(interaction: ReplyCommandLike, deps: Sen
       createdAt: (deps.now ?? Date.now)(), claimedAt: null,
       ...(interaction.createdTimestamp ? { startedAt: interaction.createdTimestamp } : {}),
       followUp: (o) => (interaction as any).followUp(o),
+      rightClick,
     });
     // The owner's latest right-click here: a later /followup in this channel posts through it (aside.ts).
-    deps.memory.noteOrigin(channelId, { followUp: (o) => (interaction as any).followUp(o), startedAt: interaction.createdTimestamp ?? (deps.now ?? Date.now)(), targetMessageId: msg.id, targetAuthorName: authorName });
+    deps.memory.noteOrigin(channelId, rightClick);
     deps.log('send queued', { channelId });
     await interaction.editReply({ content: `📨 ${agentDestination(deps.agentQueue)}. The answer will appear here, privately, or in your DMs if it takes longer than 15 minutes.` });
   } catch (err: any) {

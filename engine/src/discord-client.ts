@@ -610,6 +610,7 @@ export class DiscordClient extends EventEmitter {
       agentQueue: this.agentAsides,
       agentEnabled: () => this.agentEnabled(),
       agentGuestText: this.agentGuestText,
+      botCanPostIn: (channelId) => this.botCanPostIn(channelId),
     };
   }
 
@@ -629,6 +630,7 @@ export class DiscordClient extends EventEmitter {
       registerPosted: (messageId, ctx) => this.generationContext?.register(messageId, ctx as any),
       newId: () => crypto.randomUUID(),
       log: (message, data) => logger.info('Reply', message, data),
+      botCanPostIn: (channelId) => this.botCanPostIn(channelId),
     };
   }
 
@@ -1169,8 +1171,8 @@ export class DiscordClient extends EventEmitter {
 
   /**
    * Can the bot send in this channel? False for a DM that is not its own with the owner, when it is not a member of the server (Missing Access /
-   * Unknown Channel on the fetch) or the channel's permissions deny it view or send; the aside's
-   * Post button then publishes through the button interaction instead. Any other fetch error is
+   * Unknown Channel on the fetch), the channel's permissions deny it view or send, or it is an announcement
+   * channel (a draft is never a send of the bot's own there); Post then publishes through the draft's interaction instead. Any other fetch error is
    * left to the normal send, which reports its own failure.
    */
   private async botCanPostIn(channelId: string): Promise<boolean> {
@@ -1183,6 +1185,8 @@ export class DiscordClient extends EventEmitter {
     if (!channel) return false;
     // No server = a DM or group DM: the bot's own with the owner is fine, anyone else's is not its to send in.
     if (!channel.guild) return dmIsBotsOwn(channel, this.ownerUserId, ChannelType.DM);
+    // sendMessage refuses these without ownerDirected, which draft posts never pass.
+    if (channel.type === ChannelType.GuildAnnouncement) return false;
     const me = channel.guild?.members?.me;
     if (me && typeof channel.permissionsFor === 'function') {
       const perms = channel.permissionsFor(me);

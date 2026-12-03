@@ -4,7 +4,7 @@ import './test-env.js';
 import { readFileSync } from 'node:fs';
 import { parseIdentity } from './config/identity-defaults.js';
 import { handleSendCommand, renderSendTranscript, sendCommandFor, type SendCommandDeps, sendCommand } from './send-to.js';
-import { ASIDE_POST_PREFIX, AgentAsideQueue, AsideMemory, deliverAgentAnswer } from './aside.js';
+import { ASIDE_POST_PREFIX, AgentAsideQueue, ORIGIN_EXPIRED, AsideMemory, deliverAgentAnswer, handleAsideButton } from './aside.js';
 import { handleReplyCommand, ReplyMemory } from './reply-as.js';
 import { handleContextCommand, type ContextMessage, ContextTags, collectReplyContextFull, type ContextReaders } from './reply-context.js';
 import { toAgentAttachments, ownerPointedImages, toMessageAttachments, describeFiles } from './attachments.js';
@@ -269,6 +269,54 @@ async function run() {
     rd.hideMessage = () => false;
     await handleReplyCommand(command({ name: 'Reply as Bram' }).it, rd);
     ok('hideMessage: reply carries on when the hook says no', generated === 1);
+  }
+
+  // ── a Send to draft posts through its OWN right-click, not a later one in the same channel ──
+  {
+    const q = new AgentAsideQueue(now); const memory = new AsideMemory(now);
+    const mara = command(); const iris = command();
+    iris.it.targetMessage = { ...iris.it.targetMessage, id: '700000000000000004', author: { id: '6', username: 'iris', globalName: 'Iris' } };
+    await handleSendCommand(mara.it, deps(q, { memory, newId: () => 'mara' }));
+    await handleSendCommand(iris.it, deps(q, { memory, newId: () => 'iris' }));
+    ok('own right-click: never reaches the pending list', !/rightClick|targetMessageId/.test(JSON.stringify(q.pending())));
+    q.claim('mara');
+    const dd = { now, newId: () => 'own', sendDM: async () => true, log: () => {}, botCanPostIn: () => false };
+    await deliverAgentAnswer(q, memory, 'mara', { note: 'n', proposal: 'For Mara.' }, dd);
+    const card = mara.calls.filter((x) => x[0] === 'followUp').at(-1)![1];
+    ok('own right-click: the card names the message that was sent', card.content.endsWith("*Post will reply to Mara's message.*"));
+    ok('own right-click: the draft targets that message', memory.peekDraft('own')?.origin?.targetMessageId === M);
+    const before = iris.calls.length;
+    await memory.peekDraft('own')!.origin!.followUp({ content: 'For Mara.' });
+    ok('own right-click: Post uses that interaction, never the later one', mara.calls.at(-1)![1].content === 'For Mara.' && iris.calls.length === before);
+    // where the bot CAN send, the card and the Post button still use that right-click
+    const press = async (draftId: string, at: () => number = now) => {
+      const sentByBot: string[] = []; const edits: any[] = [];
+      await handleAsideButton({ customId: `${ASIDE_POST_PREFIX}${draftId}`, user: { id: OWEN }, reply: async () => {}, deferUpdate: async () => {}, editReply: async (o: any) => { edits.push(o); } },
+        { ownerUserId: OWEN, memory, publicGuard: () => null, post: async (_c, t) => { sentByBot.push(t); return true; }, log: () => {}, now: at });
+      return { sentByBot, card: String(edits.at(-1)?.content) };
+    };
+    q.add({ ...q.answered('mara')!, id: 'mara-member', claimedAt: null });
+    q.claim('mara-member');
+    await deliverAgentAnswer(q, memory, 'mara-member', { note: 'n', proposal: 'Member post.' }, { ...dd, botCanPostIn: () => true, newId: () => 'member' });
+    ok('member channel: the card still names the message that was sent', mara.calls.at(-1)![1].content.endsWith("*Post will reply to Mara's message.*"));
+    const pressed = await press('member');
+    ok('member channel: Post goes through the right-click, the bot sends nothing itself',
+      pressed.sentByBot.length === 0 && mara.calls.at(-1)![1].content === 'Member post.' && iris.calls.length === before && pressed.card.includes("Posted as a reply to Mara's message"));
+    memory.putDraft('stale', C, 'Too late.', { ...memory.peekDraft('own')!.origin!, startedAt: now() - 16 * 60_000 });
+    const late = await press('stale');
+    ok('member channel: an expired right-click never falls back to a bot send', late.sentByBot.length === 0 && late.card.includes(ORIGIN_EXPIRED));
+    // a Discuss round keeps the revised draft's target
+    q.add({ id: 'talk', channelId: C, guildId: G, channelName: 'meet', question: 'q', transcript: '', history: [], createdAt: now(), claimedAt: null, followUp: async () => ({}), discussed: { origin: memory.peekDraft('own')!.origin } });
+    q.claim('talk');
+    await deliverAgentAnswer(q, memory, 'talk', { note: 'n', proposal: 'Revised.' }, { ...dd, newId: () => 'revised' });
+    ok('own right-click: a Discuss round keeps the target', memory.peekDraft('revised')?.origin?.targetMessageId === M);
+    // an ask or round with no target of its own takes the channel's latest right-click
+    for (const [id, over] of [['plain', {}], ['bare', { discussed: {} }]] as const) {
+      q.add({ id, channelId: C, guildId: G, channelName: 'meet', question: 'q', transcript: '', history: [], createdAt: now(), claimedAt: null, followUp: async () => ({}), ...over });
+      q.claim(id);
+      await deliverAgentAnswer(q, memory, id, { note: 'n', proposal: 'p' }, { ...dd, newId: () => `d-${id}` });
+      ok(`latest right-click: used by a ${id} ask with no target`, memory.peekDraft(`d-${id}`)?.origin?.targetMessageId === '700000000000000004');
+    }
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);

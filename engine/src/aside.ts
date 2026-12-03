@@ -121,13 +121,12 @@ export class AsideMemory {
   }
 
   /**
-   * `ownTtl`: a draft revised through Discuss lives its own 15 minutes although it carries an older origin;
-   * Post still refuses to use that origin once the origin's token is over.
+   * A draft lives its own 15 minutes from now, whatever the age of its origin. The origin's token limits only
+   * the Post route that uses it, which Post checks at the click.
    */
-  putDraft(id: string, channelId: string, text: string, origin?: DraftOrigin, talk?: AsideDraftTalk, ownTtl = false): void {
+  putDraft(id: string, channelId: string, text: string, origin?: DraftOrigin, talk?: AsideDraftTalk): void {
     this.prune();
-    // The reused interaction token dies 15 min after the command, so the draft never outlives its origin.
-    const expiresAt = Math.min(this.now() + ASIDE_DRAFT_TTL_MS, origin && !ownTtl ? origin.startedAt + ASIDE_DRAFT_TTL_MS : Infinity);
+    const expiresAt = this.now() + ASIDE_DRAFT_TTL_MS;
     this.drafts.set(id, { channelId, text, expiresAt, ...(origin ? { origin } : {}), ...(talk ? { talk } : {}) });
   }
   /** Reads a draft without using it up (Discuss leaves the card as it was). */
@@ -178,6 +177,10 @@ export const AGENT_REPLY_WINDOW_MS = 14 * 60_000;
 export const AGENT_ASIDE_KEEP_MS = 60 * 60_000;
 /** A claimed ask lives this long after its claim: the session budget (25 min) plus slack. */
 export const AGENT_CLAIM_KEEP_MS = 30 * 60_000;
+/** An answered ask takes further answers for this long after it was created. */
+export const AGENT_ANSWERED_KEEP_MS = 24 * 60 * 60_000;
+export const AGENT_ASK_CLOSED = 'this ask is closed; use Discuss on the card';
+export const AGENT_ANSWERED_MAX = 50;
 
 /** A file that came with an owner-pointed message, as the session sees it. Only Discord's own CDN links. */
 export interface AgentAttachment { name: string; content_type: string | null; size: number | null; url: string; image: boolean }
@@ -219,6 +222,8 @@ export interface AgentAside {
    * go through the discussed draft's own origin (absent when that draft had none). Never serialized.
    */
   discussed?: { origin?: DraftOrigin };
+  /** Send to only: the ask's OWN right-click. Its drafts post through it, never a later one. Never serialized. */
+  rightClick?: RightClickOrigin;
 }
 
 export interface AgentPendingItem {
@@ -242,6 +247,8 @@ function toPendingItem(a: AgentAside): AgentPendingItem {
 
 export class AgentAsideQueue {
   private items = new Map<string, AgentAside>();
+  /** Answered asks, oldest first. Never pending or claimable again; only an answer by id reaches them. */
+  private done = new Map<string, AgentAside>();
   /** The one session that is listening (agent-listener.ts). While it is live the queue serves it alone. */
   readonly listener: Listener;
   /** onExpire: an ask that aged out unanswered — tell the owner once, never let it vanish silently (Grok, 12 Oct). */
@@ -291,6 +298,15 @@ export class AgentAsideQueue {
     return a && a.claimedAt !== null ? a : null;
   }
   isClaimed(id: string): boolean { return this.claimed(id) !== null; }
+  /** An answer was delivered: the ask leaves the queue and is kept for further answers. */
+  markAnswered(a: AgentAside): void {
+    this.items.delete(a.id);
+    this.done.delete(a.id);
+    this.done.set(a.id, a);
+    while (this.done.size > AGENT_ANSWERED_MAX) this.done.delete(this.done.keys().next().value!);
+  }
+  /** An already answered ask, whatever its age (the caller says when it is closed). */
+  answered(id: string): AgentAside | null { return this.done.get(id) ?? null; }
   take(id: string): AgentAside | null {
     const a = this.items.get(id) ?? null;
     this.items.delete(id);
@@ -403,7 +419,36 @@ export function agentExpiredNotice(channelName: string): string {
 /** Shown on a Agent window answer whose proposal has no public route: a DM, or a server the bot cannot send in, and no right-click is fresh. */
 export const NO_PUBLIC_ROUTE_HINT = "I can't post here, copy this. To post it yourself through me, right-click the message and choose Reply as.";
 
-/** Deliver the Agent window's answer: private in the channel inside the window, else a DM. */
+/** A message author's name on a private card: markdown shows as typed and nothing can ping. */
+function cardAuthorName(name: string): string {
+  return channelNameMarkdown(name.replace(/<@[!&]?\d+>/g, '@someone').replace(/\s+/g, ' ').trim() || 'someone');
+}
+
+/** The line above a draft card's buttons. `replyTo` = Post goes out as a reply to that person's message. */
+export function postDestinationLine(channelName: string, replyTo?: string): string {
+  return replyTo !== undefined
+    ? `*Post will reply to ${cardAuthorName(replyTo)}'s message.*`
+    : `*Post will send this in #${channelNameMarkdown(channelName)}.*`;
+}
+
+/**
+ * The route Post will take for a model draft (the same choice settleAsideClick makes; these drafts have no target message): the bot's own channel
+ * message when it can send there, else the draft's origin. `canPost` false = no public route.
+ */
+async function modelPostRoute(
+  deps: { botCanPostIn?(channelId: string): boolean | Promise<boolean>; now?(): number; log(message: string, data?: Record<string, unknown>): void },
+  channelId: string,
+  channelName: string,
+  origin: DraftOrigin | undefined,
+): Promise<{ line: string; canPost: boolean }> {
+  let member = true;
+  try { if (deps.botCanPostIn) member = await deps.botCanPostIn(channelId); } catch (err: any) { deps.log('membership check failed; treating the bot as a member', { error: err?.message }); }
+  if (member) return { line: postDestinationLine(channelName), canPost: true };
+  if (!origin || (deps.now ?? Date.now)() - origin.startedAt >= ASIDE_DRAFT_TTL_MS) return { line: `*${NO_PUBLIC_ROUTE_HINT}*`, canPost: false };
+  return { line: postDestinationLine(channelName, origin.targetMessageId ? origin.targetAuthorName : undefined), canPost: true };
+}
+
+/** Deliver the Agent window's answer: private in the channel inside the window, else a DM. An answered ask takes more. */
 export async function deliverAgentAnswer(
   queue: AgentAsideQueue,
   memory: AsideMemory,
@@ -414,37 +459,43 @@ export async function deliverAgentAnswer(
     botCanPostIn?(channelId: string): boolean | Promise<boolean> },
 ): Promise<{ delivered: 'private' | 'dm' | 'none'; reason?: string }> {
   // The ask stays in the queue until a delivery SUCCEEDS, so a failed attempt can be retried (Grok, 12 Oct).
-  const a = queue.claimed(id);
-  if (!a) return { delivered: 'none', reason: 'no claimed ask with that id (unknown, expired, unclaimed, or already answered)' };
+  const claimed = queue.claimed(id);
+  const a = claimed ?? queue.answered(id);
+  if (!a) return { delivered: 'none', reason: 'no claimed ask with that id (unknown, expired or unclaimed)' };
+  if (!claimed && deps.now() - a.createdAt >= AGENT_ANSWERED_KEEP_MS) return { delivered: 'none', reason: AGENT_ASK_CLOSED };
   const note = (answer.note ?? '').trim();
   const proposal = answer.proposal && answer.proposal.trim() ? answer.proposal.trim() : null;
-  if (deps.now() - a.createdAt < AGENT_REPLY_WINDOW_MS) {
+  if (deps.now() - (a.startedAt ?? a.createdAt) < AGENT_REPLY_WINDOW_MS) {
     // Where the bot is not a member, a slash command's follow-up shows the private card as a snippet (23 Oct). Only a
     // right-click origin (Reply as / Send to) posts as a reply to the message, so that is the one route; none fresh = no Post button.
-    let origin: DraftOrigin | undefined = a.discussed ? a.discussed.origin : { followUp: (o) => a.followUp(o), startedAt: a.startedAt ?? a.createdAt };
+    // A Send to ask keeps its own right-click and a discussed draft its own origin; only one with no target borrows the channel's latest.
+    let origin: DraftOrigin | undefined = a.discussed ? a.discussed.origin : a.rightClick ?? { followUp: (o) => a.followUp(o), startedAt: a.startedAt ?? a.createdAt };
     let noRoute = false;
-    // A discussed draft keeps its older origin without being cut short by it, unless that origin is the only public route.
-    let ownTtl = Boolean(a.discussed);
-    if (proposal && deps.botCanPostIn) {
-      let member = true;
-      try { member = await deps.botCanPostIn(a.channelId); } catch (err: any) { deps.log('membership check failed; treating the bot as a member', { error: err?.message }); }
-      if (!member && a.discussed) {
-        ownTtl = false;
-        noRoute = !origin?.targetMessageId || deps.now() - origin.startedAt >= ASIDE_DRAFT_TTL_MS;
-      } else if (!member) {
-        const rc = memory.freshOrigin(a.channelId);
-        if (rc) origin = rc; else noRoute = true;
+    if (proposal) {
+      if (!origin?.targetMessageId && deps.botCanPostIn) {
+        let member = true;
+        try { member = await deps.botCanPostIn(a.channelId); } catch (err: any) { deps.log('membership check failed; treating the bot as a member', { error: err?.message }); }
+        if (!member) {
+          origin = memory.freshOrigin(a.channelId) ?? origin;
+          noRoute = !origin?.targetMessageId;
+        }
+      }
+      // A right-click draft posts only through that right-click, member or not (see settleAsideClick).
+      if (origin?.targetMessageId) {
+        noRoute = deps.now() - origin.startedAt >= ASIDE_DRAFT_TTL_MS;
       }
     }
     // A discussed draft with no public route can still be discussed or discarded: no Post, the origin unchanged.
     const draftId = proposal && (!noRoute || a.discussed) ? deps.newId() : null;
-    if (draftId && proposal) memory.putDraft(draftId, a.channelId, proposal, origin, { agent: true, guildId: a.guildId, channelName: a.channelName }, ownTtl || noRoute);
+    if (draftId && proposal) memory.putDraft(draftId, a.channelId, proposal, origin, { agent: true, guildId: a.guildId, channelName: a.channelName });
     try {
-      const parts = renderAsideParts(note, proposal, a.channelName, noRoute ? `*${NO_PUBLIC_ROUTE_HINT}*` : undefined);
+      const status = noRoute ? `*${NO_PUBLIC_ROUTE_HINT}*`
+        : draftId ? postDestinationLine(a.channelName, origin?.targetMessageId ? origin.targetAuthorName : undefined) : undefined;
+      const parts = renderAsideParts(note, proposal, a.channelName, status);
       await sendParts(parts,
         (content, i) => a.followUp(draftId && i === parts.length - 1 ? { content, flags: EPHEMERAL, components: asideButtons(draftId, !noRoute) } : { content, flags: EPHEMERAL }),
         (err, i) => deps.log('a part of the private answer could not be sent', { part: i + 1, error: err?.message }));
-      queue.take(id);
+      queue.markAnswered(a);
       memory.addTurn(a.channelId, { question: a.question, note, proposal });
       deps.log('agent window aside answered privately', { channelId: a.channelId });
       return { delivered: 'private' };
@@ -462,7 +513,7 @@ export async function deliverAgentAnswer(
     catch (err: any) { ok = false; deps.log('DM failed', { part: i + 1, error: err?.message }); }
   }
   if (!ok) return { delivered: 'none', reason: 'private follow-up and DM both failed; the ask is kept, retry' };
-  queue.take(id);
+  queue.markAnswered(a);
   memory.addTurn(a.channelId, { question: a.question, note, proposal });
   return { delivered: 'dm' };
 }
@@ -503,6 +554,8 @@ export interface AsideCommandDeps {
   /** The owner's switch: let the full-permission Agent window see other people's words (fenced). Default off. */
   agentGuestText?: boolean;
   now?(): number;
+  /** false = the bot cannot send there, so Post would use the draft's origin. Absent = it can. */
+  botCanPostIn?(channelId: string): boolean | Promise<boolean>;
   /** Channel names from raw interaction payloads (discord-client); absent = cache only. */
   rawChannelNames?: ChannelNameSource;
 }
@@ -679,16 +732,17 @@ export async function handleAsideCommand(interaction: AsideCommandLike, deps: As
     return true;
   }
   deps.memory.addTurn(channelId, { question, note: res.note, proposal: res.proposal });
-  const parts = renderAsideParts(res.note, res.proposal, channel.channelName);
   if (!res.proposal) {
-    await answerInParts(interaction, parts, [], deps.log);
+    await answerInParts(interaction, renderAsideParts(res.note, null, channel.channelName), [], deps.log);
     return true;
   }
   const id = deps.newId();
-  deps.memory.putDraft(id, channelId, res.proposal, interaction.followUp
+  const origin: DraftOrigin | undefined = interaction.followUp
     ? { followUp: (o) => interaction.followUp!(o), startedAt: interaction.createdTimestamp ?? (deps.now ?? Date.now)() }
-    : undefined, { agent: false, guildId: interaction.guildId ?? null, channelName: channel.channelName });
-  await answerInParts(interaction, parts, asideButtons(id), deps.log);
+    : undefined;
+  deps.memory.putDraft(id, channelId, res.proposal, origin, { agent: false, guildId: interaction.guildId ?? null, channelName: channel.channelName });
+  const route = await modelPostRoute(deps, channelId, channel.channelName, origin);
+  await answerInParts(interaction, renderAsideParts(res.note, res.proposal, channel.channelName, route.line), asideButtons(id, route.canPost), deps.log);
   deps.log('aside answered with a proposal', { channelId });
   return true;
 }
@@ -783,15 +837,15 @@ async function answerDiscussion(interaction: AsideModalLike, deps: AsideModalDep
     return;
   }
   deps.memory.addTurn(channelId, { question: note, note: res.note, proposal: res.proposal });
-  const parts = renderAsideParts(res.note, res.proposal, channel.channelName);
   if (!res.proposal) {
-    await answerInParts(interaction, parts, [], deps.log);
+    await answerInParts(interaction, renderAsideParts(res.note, null, channel.channelName), [], deps.log);
     return;
   }
   const id = deps.newId();
   // The public route stays the discussed draft's own; the modal is never one.
-  deps.memory.putDraft(id, channelId, res.proposal, draft.origin, { agent: false, guildId, channelName: channel.channelName }, true);
-  await answerInParts(interaction, parts, asideButtons(id), deps.log);
+  deps.memory.putDraft(id, channelId, res.proposal, draft.origin, { agent: false, guildId, channelName: channel.channelName });
+  const route = await modelPostRoute(deps, channelId, channel.channelName, draft.origin);
+  await answerInParts(interaction, renderAsideParts(res.note, res.proposal, channel.channelName, route.line), asideButtons(id, route.canPost), deps.log);
   deps.log('aside discussion answered with a proposal', { channelId });
 }
 
@@ -866,7 +920,7 @@ export interface AsideButtonDeps {
 }
 
 /** Shown when the original command's 15 minutes are over, so a public post can no longer go out as that command. */
-export const ORIGIN_EXPIRED = 'This draft expired; right-click the message again.';
+export const ORIGIN_EXPIRED = "The right-click expired, so Post can't reach that channel now: right-click the message again, or Discuss here.";
 
 /** Returns true when the interaction was an aside button (handled), false otherwise. */
 export async function handleAsideButton(interaction: AsideButtonLike, deps: AsideButtonDeps): Promise<boolean> {
@@ -929,8 +983,10 @@ async function settleAsideClick(interaction: AsideButtonLike, deps: AsideButtonD
     return;
   }
   let result: boolean | 'no-access' = false;
+  // A draft with a target message always posts through its own right-click, never as the bot's own send.
+  const viaRightClick = Boolean(draft.origin?.targetMessageId);
   try {
-    result = await deps.post(draft.channelId, draft.text);
+    result = viaRightClick ? 'no-access' : await deps.post(draft.channelId, draft.text);
   } catch (err: any) {
     if (isSendDeniedError(err)) {
       result = 'no-access';
@@ -940,15 +996,17 @@ async function settleAsideClick(interaction: AsideButtonLike, deps: AsideButtonD
     }
   }
   if (result === 'no-access') {
-    // The bot is not a member here: publish through the ORIGINAL command interaction, so the post carries the
+    // A right-click draft, or the bot is not a member here: publish through the ORIGINAL command interaction, so the post carries the
     // "<owner> used <command>" header and no reply to this private card. This button is only acknowledged and edited.
     const origin = draft.origin;
     if (!origin || (deps.now ?? Date.now)() - origin.startedAt >= ASIDE_DRAFT_TTL_MS) {
       deps.log('aside post: the original command interaction is gone or expired');
-      await interaction.editReply({ content: withStatus(was, `*${ORIGIN_EXPIRED}*`), components: [] });
+      // Only Post is over: the draft stays for Discuss and Discard until its own 15 minutes end.
+      deps.memory.restoreDraft(id, draft);
+      await interaction.editReply({ content: withStatus(was, `*${ORIGIN_EXPIRED}*`), components: asideButtons(id, false) });
       return;
     }
-    deps.log('aside post: the bot cannot send in that channel, posting through the original command');
+    deps.log(viaRightClick ? 'aside post: posting through the right-click' : 'aside post: the bot cannot send in that channel, posting through the original command');
     let sent: unknown;
     try {
       sent = await origin.followUp({ content: fit(draft.text), allowedMentions: ASIDE_NO_MENTIONS });
@@ -966,7 +1024,7 @@ async function settleAsideClick(interaction: AsideButtonLike, deps: AsideButtonD
     deps.log('aside proposal posted through the original command', { channelId: draft.channelId });
     const who = origin.targetMessageId ? origin.targetAuthorName : undefined;
     await confirmPosted(interaction, deps, withStatus(was, who !== undefined
-      ? `*✓ Posted as a reply to ${channelNameMarkdown(who.replace(/<@[!&]?\d+>/g, '@someone').replace(/\s+/g, ' ').trim() || 'someone')}'s message.*`
+      ? `*✓ Posted as a reply to ${cardAuthorName(who)}'s message.*`
       : '*✓ Posted in the channel.*'));
     return;
   }

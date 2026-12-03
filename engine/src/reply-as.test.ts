@@ -446,6 +446,37 @@ async function run() {
     const split = await ask('r'.repeat(300), near);
     ok('discuss: a note over 1900 is split when the answer takes several messages', split.length === 3 && split.every((c) => c[1].content.length <= 1900) && split.slice(0, -1).map((c) => c[1].content).join(' ') === near);
   }
+  // ── every card says where Post goes ──
+  {
+    let t = 1_000_000;
+    const mem = new ReplyMemory(() => t);
+    let n = 0;
+    const d = { ...deps(mem, 'x'), newId: () => `R${++n}`, now: () => t, botCanPostIn: () => false };
+    const first = command();
+    first.it.createdTimestamp = t;
+    first.it.targetMessage.author.globalName = '@everyone <@123456789012345678>';
+    await handleReplyCommand(first.it, d);
+    const card = first.calls.at(-1)[1].content as string;
+    const last = card.split('\n').at(-1)!;
+    ok('route line: Reply as names whose message Post replies to, with no mention', last.startsWith('*Post will reply to ') && last.endsWith("'s message.*") && !last.includes('@everyone') && !last.includes('<@'));
+    const revise = async (id: string) => {
+      const calls: any[] = [];
+      await handleReplyModal({
+        customId: `${REPLY_TALK_PREFIX}${id}`, user: { id: OWEN }, fields: { getTextInputValue: () => 'warmer' },
+        reply: async () => {}, deferReply: async () => {}, editReply: async (o: any) => { calls.push(o); }, followUp: async () => ({}),
+      }, d);
+      return calls.at(-1);
+    };
+    t += 10 * 60_000;
+    ok('route line: a revision keeps it', (await revise('R1')).content.split('\n').at(-1) === last);
+    t += 6 * 60_000;
+    const late = await revise('R2');
+    ok('route line: no route left shows the hint and no Post', late.content.includes("I can't post here, copy this") && late.components[0].components.length === 2);
+    const longCard = command();
+    await handleReplyCommand(longCard.it, { ...deps(new ReplyMemory(() => clock), 'y'.repeat(1990)) });
+    const parts = longCard.calls.filter((c) => c[0] === 'edit' || c[0] === 'followUp').map((c) => c[1]);
+    ok('route line: on a split card it sits above the buttons', parts.at(-1).components.length === 1 && parts.at(-1).content.endsWith("*Post will reply to Mara's message.*") && parts.every((p) => p.content.length <= 2000));
+  }
   console.log(`\n${pass} passed, ${fail} failed`);
   if (fail > 0) process.exit(1);
 }

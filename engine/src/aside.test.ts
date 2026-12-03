@@ -1,9 +1,10 @@
 // Tertúlia — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 /** Run: npx tsx src/aside.test.ts */
 import './test-env.js';
+import { ChannelType } from 'discord.js';
 import { DiscordClient } from './discord-client.js';
 import { ASIDE_DISCUSS_PREFIX, ASIDE_POST_PREFIX, asideCommand, withStatus, ASIDE_TALK_PREFIX, ASIDE_AGENT_TALK_PREFIX, AgentAsideQueue, InteractionChannelNames, followupCommand, isSendDeniedError, linkMentions, isNoAccessError, renderAgentTranscript, DISCUSS_EXPIRED, cleanChannelName, sendOrNoAccess, botSeesChannel, channelNameMarkdown, cleanForAgentWindow, NO_PUBLIC_ROUTE_HINT, AsideMemory, renderAside, ASIDE_DRAFT_TTL_MS, ASIDE_DISCARD_PREFIX, AGENT_REPLY_WINDOW_MS, deliverAgentAnswer, handleAsideModal, dmIsBotsOwn, interactionChannelName, handleAsideButton, handleAsideCommand, massPingReason } from './aside.js';
-import { renderAsideParts } from './aside.js';
+import { AGENT_ANSWERED_KEEP_MS, postDestinationLine, AGENT_ASK_CLOSED, AGENT_ANSWERED_MAX, renderAsideParts } from './aside.js';
 import { splitForDiscord } from './split-message.js';
 import { parseAside } from './presence-engine.js';
 
@@ -238,7 +239,7 @@ async function run() {
     const b = buttonFU(`${ASIDE_POST_PREFIX}n8`, async () => ({}), clock - ASIDE_DRAFT_TTL_MS - 1);
     m.putDraft('n8', 'c1', 'hi', b.origin);
     await handleAsideButton(b.it, bdeps(m, { postOk: 'no-access' }));
-    ok('expired original token: the draft expired with it, no post', b.fu.length === 0 && b.buttonFU.length === 0 && b.calls.at(-1)[1].content.includes('expired') && b.calls.at(-1)[1].components.length === 0);
+    ok('expired original token: no post, Post goes, Discard and Discuss stay', b.fu.length === 0 && b.buttonFU.length === 0 && b.calls.at(-1)[1].content.includes('expired') && b.calls.at(-1)[1].components[0].components.map((x: any) => x.label).join() === 'Discard,Discuss' && m.peekDraft('n8') !== null);
   }
   {
     // member channel: the bot sends, the original command is untouched
@@ -398,7 +399,7 @@ async function run() {
     await deliverAgentAnswer(q, new AsideMemory(() => 1), 'dm', { note: 'n', proposal: 'Copy me.' }, { now: () => 1, newId: () => 'x', sendDM: async () => true, log: () => {}, botCanPostIn: () => false });
     ok('DM, no origin: "I can\'t post here, copy this", the text, no Post button', !sent.at(-1).components && sent.at(-1).content.includes("I can't post here, copy this") && sent.at(-1).content.includes('Copy me.'));
   }
-  // ── review fixes: draft never outlives its origin; channel-fetch errors fail open ──
+  // ── review fixes: a draft keeps its own 15 minutes; channel-fetch errors fail open ──
   {
     const T0 = 9_000_000; let t = T0;
     const mem = new AsideMemory(() => t);
@@ -406,10 +407,13 @@ async function run() {
     const origin = { followUp: async (o: any) => { fu.push(o); return {}; }, startedAt: T0 };
     t += 10 * 60_000;   // the answer arrives 10 minutes after the click
     mem.putDraft('late', 'c1', 'hi', origin);
-    ok('draft expiry is capped by the origin: 5 minutes left, not 15', mem.takeDraft('late') !== null);
+    ok('a draft with an origin is there as soon as it is put', mem.takeDraft('late') !== null);
     mem.putDraft('late2', 'c1', 'hi', origin);
-    t += 5 * 60_000;   // 15 minutes after the click
-    ok('draft is gone once the origin token is over', mem.takeDraft('late2') === null);
+    mem.putDraft('late3', 'c1', 'hi', origin);
+    t += ASIDE_DRAFT_TTL_MS - 1;   // well after the click's own 15 minutes
+    ok('draft keeps its own 15 minutes after the origin token is over', mem.takeDraft('late2') !== null);
+    t += 1;
+    ok('draft is gone after its own 15 minutes', mem.takeDraft('late3') === null);
     t = T0; mem.putDraft('plain', 'c1', 'hi');
     t += 14 * 60_000;
     ok('a draft with no origin keeps its own 15 minutes', mem.takeDraft('plain') !== null);
@@ -459,7 +463,7 @@ async function run() {
     const fu = c.calls.find((x) => x[0] === 'followUp')?.[1];
     ok('inside the window the answer is a PRIVATE follow-up with buttons', r.delivered === 'private' && fu.flags === 64 && fu.content.includes('The log is clean.') && fu.components[0].components[0].custom_id === `${ASIDE_POST_PREFIX}sd1`);
     ok('the Agent window proposal can be posted through the same guarded button', m.takeDraft('sd1')?.text === 'All green.');
-    ok('an answer is delivered once', (await deliverAgentAnswer(q, m, id, { note: 'again', proposal: null }, { now, newId: () => 'x', sendDM: async () => true, log: () => {} })).delivered === 'none');
+    ok('an answered ask can be answered again', (await deliverAgentAnswer(q, m, id, { note: 'again', proposal: null }, { now, newId: () => 'x', sendDM: async () => true, log: () => {} })).delivered === 'private');
   }
   {
     const m = new AsideMemory(now);
@@ -786,7 +790,7 @@ async function run() {
     await handleAsideCommand(c.it, deps(m, { note: words(700), proposal: 'The draft.' }));
     const sent = c.calls.filter((x) => x[0] === 'edit' || x[0] === 'followUp');
     ok('long note: first fills the reply, the rest follow privately, in order', sent.length === 3 && sent[0][0] === 'edit' && sent.slice(1).every((x) => x[0] === 'followUp' && x[1].flags === 64) && flat(sent.slice(0, -1).map((x) => x[1].content).join(' ')) === words(700));
-    ok('long note: the draft has its own last message with the only buttons', sent.at(-1)[1].content === '**Proposed for #the-big-4:**\n>>> The draft.' && sent.at(-1)[1].components.length === 1 && sent.slice(0, -1).every((x) => !x[1].components?.length));
+    ok('long note: the draft has its own last message with the only buttons', sent.at(-1)[1].content === '**Proposed for #the-big-4:**\n>>> The draft.\n\n*Post will send this in #the-big-4.*' && sent.at(-1)[1].components.length === 1 && sent.slice(0, -1).every((x) => !x[1].components?.length));
 
     const draft = words(700, 'draft');
     const c2 = command();
@@ -825,6 +829,114 @@ async function run() {
     ask(q, 'p2', async (o) => { hinted.push(o); });
     await deliverAgentAnswer(q, m, 'p2', { note: 'n', proposal: words(380, 'copy') }, { ...dd, botCanPostIn: () => false });
     ok('a long answer with a status line keeps the draft whole', flat(hinted.slice(1).map((x) => x.content.split('>>> ')[1].split('\n\n')[0]).join(' ')) === words(380, 'copy') && hinted.at(-1).content.endsWith(`*${NO_PUBLIC_ROUTE_HINT}*`) && hinted.every((x) => x.content.length <= 2000));
+  }
+
+  // ── answer again ──
+  {
+    let t = 1_000_000;
+    const m = new AsideMemory(() => t);
+    const q = new AgentAsideQueue(() => t);
+    const sent: any[] = []; const dms: string[] = [];
+    let n = 0;
+    const dd = { now: () => t, newId: () => `again-${++n}`, sendDM: async (x: string) => { dms.push(x); return true; }, log: () => {} };
+    const add = (id: string) => { q.add({ id, channelId: 'c1', guildId: 'g1', channelName: 'room', question: 'q', transcript: '', history: [], createdAt: t, startedAt: t, claimedAt: null, followUp: async (o: any) => { sent.push(o); return {}; } }); q.claim(id, 's'); };
+    add('r1');
+    await deliverAgentAnswer(q, m, 'r1', { note: 'one', proposal: 'First.' }, dd);
+    ok('again: an answered ask is not pending, claimable, releasable or listed as claimed', q.pending('s').length === 0 && !q.claim('r1', 's') && !q.release('r1') && q.claimedBy('s').length === 0 && !q.isClaimed('r1'));
+    t += AGENT_REPLY_WINDOW_MS - 1;
+    const second = await deliverAgentAnswer(q, m, 'r1', { note: 'two', proposal: 'Second.' }, dd);
+    ok('again: inside the window a second answer is private, with a new draft and buttons', second.delivered === 'private' && sent.length === 2 && sent[1].flags === 64 && sent[1].content.includes('two') && sent[1].components[0].components.length === 3 && m.peekDraft('again-2')?.text === 'Second.');
+    ok('again: each answer is its own history turn', m.turns('c1').map((x) => x.note).join() === 'one,two');
+    t += 1;
+    const third = await deliverAgentAnswer(q, m, 'r1', { note: 'three', proposal: 'Third.' }, dd);
+    ok('again: after the window it goes by DM, no buttons', third.delivered === 'dm' && sent.length === 2 && dms.length === 1 && dms[0].includes('three') && !dms[0].includes('Post will'));
+    t = 1_000_000 + AGENT_ANSWERED_KEEP_MS;
+    const closed = await deliverAgentAnswer(q, m, 'r1', { note: 'four', proposal: null }, dd);
+    ok('again: after 24 hours it is refused with a plain reason', closed.delivered === 'none' && closed.reason === AGENT_ASK_CLOSED && dms.length === 1);
+    for (let i = 0; i <= AGENT_ANSWERED_MAX; i++) { add(`k${i}`); await deliverAgentAnswer(q, m, `k${i}`, { note: 'n', proposal: null }, dd); }
+    ok('again: only the newest answered asks are kept', q.answered('r1') === null && q.answered('k0') === null && q.answered('k1') !== null && q.answered(`k${AGENT_ANSWERED_MAX}`) !== null);
+  }
+
+  // ── every card says where Post goes ──
+  {
+    const line = '*Post will send this in #room.*';
+    ok('route line: channel', postDestinationLine('room') === line);
+    const hostile = postDestinationLine('room', '@everyone <@123456789012345678>');
+    ok('route line: no mention in a name', !hostile.includes('@everyone') && !hostile.includes('<@') && hostile.startsWith('*Post will reply to '));
+    const m = new AsideMemory(now);
+    const q = new AgentAsideQueue(now);
+    const sent: any[] = [];
+    const deliver = async (id: string, member: boolean) => {
+      q.add({ id, channelId: 'c1', guildId: 'g1', channelName: 'room', question: 'q', transcript: '', history: [], createdAt: clock, claimedAt: null, followUp: async (o: any) => { sent.push(o); return {}; } }); q.claim(id);
+      await deliverAgentAnswer(q, m, id, { note: 'n', proposal: 'p' }, { now, newId: () => `rl-${id}`, sendDM: async () => true, log: () => {}, botCanPostIn: () => member });
+      return sent.at(-1).content as string;
+    };
+    m.noteOrigin('c1', { followUp: async () => ({}), startedAt: clock, targetMessageId: 'm1', targetAuthorName: 'Mara' });
+    ok('route line: agent answer where the bot posts, even after a right-click', (await deliver('a', true)).endsWith(`\n\n${line}`));
+    ok('route line: agent answer through the right-click', (await deliver('b', false)).endsWith("\n\n*Post will reply to Mara's message.*"));
+
+    const model = async (member: boolean) => {
+      const c = command();
+      await handleAsideCommand(c.it, { ...deps(m, { note: 'n', proposal: 'p' }), channelName: 'x', botCanPostIn: () => member, now } as any);
+      return c.calls.at(-1)[1];
+    };
+    ok('route line: /aside draft', (await model(true)).content.endsWith('*Post will send this in #the-big-4.*'));
+    ok('route line: /aside draft through its own command', (await model(false)).content.endsWith('*Post will send this in #the-big-4.*'));
+    const revise = async () => {
+      const calls: any[] = [];
+      await handleAsideModal({
+        customId: `${ASIDE_TALK_PREFIX}draft-1`, user: { id: OWEN }, fields: { getTextInputValue: () => 'shorter' },
+        reply: async () => {}, deferReply: async () => {}, editReply: async (o: any) => { calls.push(o); }, followUp: async () => ({}),
+      }, { ...deps(m, { note: 'n', proposal: 'p2' }), newId: () => 'rev', botCanPostIn: () => false, now });
+      return calls.at(-1);
+    };
+    m.putDraft('draft-1', 'c1', 'p');
+    const none = await revise();
+    ok('route line: a revision with no public route shows the hint and no Post', none.content.endsWith(`*${NO_PUBLIC_ROUTE_HINT}*`) && none.components[0].components.length === 2);
+  }
+
+  // ── a revision made late in its right-click's life keeps its own 15 minutes ──
+  {
+    let t = 1_000_000;
+    const m = new AsideMemory(() => t);
+    const q = new AgentAsideQueue(() => t);
+    const origin = { followUp: async () => ({}), startedAt: t, targetMessageId: 'm1', targetAuthorName: 'Mara' };
+    t += ASIDE_DRAFT_TTL_MS - 10_000;
+    q.add({ id: 'rv', channelId: 'c1', guildId: 'g1', channelName: 'room', question: 'q', transcript: '', history: [], createdAt: t, startedAt: t, claimedAt: null, followUp: async () => ({}), discussed: { origin } });
+    q.claim('rv');
+    await deliverAgentAnswer(q, m, 'rv', { note: 'n', proposal: 'Revised.' }, { now: () => t, newId: () => 'kept', sendDM: async () => true, log: () => {}, botCanPostIn: () => true });
+    t += ASIDE_DRAFT_TTL_MS - 1;
+    ok('revision: still there for Discuss and Discard long after the right-click is over', m.peekDraft('kept')?.text === 'Revised.');
+    t += 1;
+    ok('revision: gone after its own 15 minutes', m.peekDraft('kept') === null);
+  }
+
+  // ── an announcement channel: the card and the Post button take the same route ──
+  {
+    const dc: any = new DiscordClient(OWEN);
+    const sentByBot: any[] = [];
+    dc.client.channels.fetch = async () => ({
+      type: ChannelType.GuildAnnouncement, name: 'news', guild: { members: { me: {} } },
+      permissionsFor: () => ({ has: () => true }), send: async (o: any) => { sentByBot.push(o); return {}; },
+    });
+    const sentPrivate: any[] = [];
+    const postedByOrigin: any[] = [];
+    dc.agentAsides.add({ id: 'ann', channelId: 'c-news', guildId: 'g1', channelName: 'news', question: 'q', transcript: '', history: [], createdAt: Date.now(), claimedAt: null,
+      followUp: async (o: any) => { (o.flags === 64 ? sentPrivate : postedByOrigin).push(o); return { id: 'p1', flags: 0 }; } });
+    dc.agentAsides.claim('ann');
+    dc.asideMemory.noteOrigin('c-news', { followUp: async (o: any) => { postedByOrigin.push(o); return { id: 'p1', flags: 0 }; }, startedAt: Date.now(), targetMessageId: 'm1', targetAuthorName: 'Mara' });
+    await dc.answerAgentAside('ann', 'n', 'Big news.');
+    const card = sentPrivate.at(-1);
+    ok('announcement: the card promises the right-click reply, not a bot send', card.content.endsWith(postDestinationLine('news', 'Mara')));
+    const edits: any[] = [];
+    dc.client.emit('interactionCreate', {
+      customId: card.components[0].components[0].custom_id, user: { id: OWEN }, message: { content: card.content },
+      isButton: () => true, isMessageContextMenuCommand: () => false, isChatInputCommand: () => false,
+      reply: async () => {}, deferUpdate: async () => {}, editReply: async (o: any) => { edits.push(o); }, followUp: async () => ({}),
+    });
+    for (let i = 0; i < 20 && !edits.length; i++) await new Promise((res) => setTimeout(res, 10));
+    ok('announcement: Post goes through that route and the bot sends nothing itself',
+      sentByBot.length === 0 && postedByOrigin.length === 1 && postedByOrigin[0].content === 'Big news.' && String(edits[0]?.content).includes('Posted as a reply to Mara'));
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);

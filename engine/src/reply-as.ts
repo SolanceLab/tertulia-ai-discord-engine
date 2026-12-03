@@ -14,7 +14,7 @@ import { identity } from './config/identity.js';
 import type { Identity } from './config/identity-defaults.js';
 import { ownerPointedImages, toMessageAttachments, describeFiles, type MessageAttachment } from './attachments.js';
 import { HIDDEN_CONTEXT_CARD_LINE } from './hidden-context.js';
-import { wasDowngradedToPrivate, withStatus, DISCUSS_INPUT_ID, discussModal, DISCUSS_EXPIRED, plainFailureReason, ASIDE_QUESTION_MAX, DISCUSS_NOTE_MAX, massPingReason } from './aside.js';
+import { wasDowngradedToPrivate, withStatus, DISCUSS_INPUT_ID, discussModal, DISCUSS_EXPIRED, plainFailureReason, NO_PUBLIC_ROUTE_HINT, postDestinationLine, ASIDE_QUESTION_MAX, DISCUSS_NOTE_MAX, massPingReason } from './aside.js';
 import { splitForDiscord, sendParts, wholeOrSplit, DISCORD_MAX } from './split-message.js';
 
 export { wasDowngradedToPrivate };
@@ -90,11 +90,11 @@ export function formatPublicReply(o: { authorName: string; content: string; guil
   return `${head}\n\n${reply.length > room ? `${reply.slice(0, Math.max(0, room - 1))}…` : reply}`;
 }
 
-export function replyButtons(id: string) {
+export function replyButtons(id: string, canPost = true) {
   return [{
     type: 1,
     components: [
-      { type: 2, style: 1, label: 'Post to channel', custom_id: `${REPLY_POST_PREFIX}${id}` },
+      ...(canPost ? [{ type: 2, style: 1, label: 'Post to channel', custom_id: `${REPLY_POST_PREFIX}${id}` }] : []),
       { type: 2, style: 2, label: 'Discard', custom_id: `${REPLY_DISCARD_PREFIX}${id}` },
       { type: 2, style: 2, label: 'Discuss', custom_id: `${REPLY_DISCUSS_PREFIX}${id}` },
     ],
@@ -231,6 +231,9 @@ export interface ReplyCommandDeps {
   hideMessage?(msg: unknown): boolean;
   newId(): string;
   log(message: string, data?: Record<string, unknown>): void;
+  /** false = the bot cannot send there, so Post depends on the right-click's 15 minutes. Absent = it can. */
+  botCanPostIn?(channelId: string): boolean | Promise<boolean>;
+  now?(): number;
 }
 
 /**
@@ -247,18 +250,18 @@ export function capToPreview(text: string): string {
   return text.length > BODY_MAX ? `${text.slice(0, BODY_MAX - 1)}…` : text;
 }
 
-/** What the owner sees while deciding, as one text. */
-export function renderReplyDraft(publicText: string, hidden = false): string {
+/** What the owner sees while deciding, as one text. `route` is the last line, just above the buttons. */
+export function renderReplyDraft(publicText: string, hidden = false, route?: string): string {
   const { draft, notes } = replyCard(publicText, hidden);
-  return `${draft}\n\n${notes}`;
+  return `${draft}\n\n${notes}${route ? `\n${route}` : ''}`;
 }
 
 /** The card as sent: one message when it fits, else its notes first and the draft in its own message, which takes the buttons. */
-export function renderReplyDraftParts(publicText: string, hidden = false): string[] {
-  const whole = renderReplyDraft(publicText, hidden);
+export function renderReplyDraftParts(publicText: string, hidden = false, route?: string): string[] {
+  const whole = renderReplyDraft(publicText, hidden, route);
   if (whole.length <= DISCORD_MAX) return [whole];
   const { draft, notes } = replyCard(publicText, hidden);
-  return [notes, draft];
+  return [notes, route ? `${draft}\n\n${route}` : draft];
 }
 
 function replyCard(publicText: string, hidden: boolean): { draft: string; notes: string } {
@@ -352,12 +355,18 @@ export async function handleReplyModal(interaction: ReplyModalLike, deps: ReplyC
     // The same public route as before (the right-click's follow-up), never the modal's.
     const card = buildReplyCard(deps, talk, reply, res.ctx, draft.followUp);
     deps.memory.put(card.id, { ...card.draft, originStartedAt: talk.startedAt });
-    const shown = renderReplyDraftParts(card.draft.text, talk.hidden);
+    // Post always replies to the clicked message; the one dead end is a bot that cannot send there once the right-click is over.
+    let canPost = true;
+    if (deps.botCanPostIn && (deps.now ?? Date.now)() - talk.startedAt >= REPLY_DRAFT_TTL_MS) {
+      try { canPost = await deps.botCanPostIn(talk.channelId); } catch (err: any) { deps.log('membership check failed; treating the bot as a member', { error: err?.message }); }
+    }
+    const route = canPost ? postDestinationLine('', talk.authorName) : `*${NO_PUBLIC_ROUTE_HINT}*`;
+    const shown = renderReplyDraftParts(card.draft.text, talk.hidden, route);
     const together = answer && shown.length === 1 ? `${answer}\n\n${shown[0]}` : null;
     // The draft is never cut to make room: a long answer goes first, in its own private messages.
     const parts = together !== null && together.length <= DISCORD_MAX ? [together]
       : [...(answer ? splitForDiscord(answer) : []), ...shown];
-    await answerInParts(interaction, parts, replyButtons(card.id), deps.log);
+    await answerInParts(interaction, parts, replyButtons(card.id, canPost), deps.log);
     deps.log('reply draft revised', { channelId: talk.channelId });
   } catch (err: any) {
     deps.log('reply discuss failed', { error: err?.message });
@@ -428,7 +437,7 @@ export async function handleReplyCommand(interaction: ReplyCommandLike, deps: Re
     const talk: ReplyTalk = { authorName, content, promptContent, guildId, channelId, targetMessageId: msg.id, context, images, hidden, startedAt: interaction.createdTimestamp ?? Date.now() };
     const card = buildReplyCard(deps, talk, reply, res.ctx, (o) => interaction.followUp(o));
     deps.memory.put(card.id, card.draft, interaction.createdTimestamp ?? undefined);
-    await answerInParts(interaction, renderReplyDraftParts(card.draft.text, hidden), replyButtons(card.id), deps.log);
+    await answerInParts(interaction, renderReplyDraftParts(card.draft.text, hidden, postDestinationLine('', authorName)), replyButtons(card.id), deps.log);
     deps.log('reply draft ready', { channelId });
   } catch (err: any) {
     // The interaction is already deferred; never leave it on "thinking".

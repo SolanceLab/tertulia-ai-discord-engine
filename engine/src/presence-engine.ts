@@ -50,6 +50,10 @@ import type {
   ModelChainExhaustedEvent,
   ModelRequestContext,
 } from './model-chain-alert.js';
+import { type LinkReport, withLinkNote, buildLinkBlock, LINK_SYSTEM_RULE, LinkReader } from './link-reader.js';
+import { resolveServer } from './presence/servers.js';
+import { effectiveStep } from './presence/posture.js';
+import { deployConfig } from './config/deployment-config.js';
 
 import { HOME_SERVER_ID, CHANNEL_POSTURE, OWNER_ONLY_STICKER_IDS } from './presence/seed.js';
 import { RATE } from './presence/posture.js';
@@ -221,7 +225,38 @@ export class PresenceEngine {
   // Live config, resolved fresh on every call — never cached on the instance.
   // Config-less engine (tests, or no PresenceConfig injected) falls back to DEFAULTS.
   private async liveConfig(): Promise<DiscordConfig> {
-    return this.presenceConfig ? await this.presenceConfig.get() : DEFAULTS;
+    const cfg = this.presenceConfig ? await this.presenceConfig.get() : DEFAULTS;
+    // Turning link_reading off for a server also drops the readings kept for it.
+    this.linkReader.keepOnly((guildId) => resolveServer(guildId, cfg, deployConfig.servers).link_reading === true);
+    return cfg;
+  }
+
+  // Opens the links of a message being answered, where the server's `link_reading` setting is on.
+  private linkReader = new LinkReader();
+  setLinkReader(reader: LinkReader): void {
+    this.linkReader = reader;
+  }
+
+  /**
+   * The links of the message being answered and of the earlier messages in its window, read.
+   * null = off here, a silent channel, a DM, or no link. `oneMessage`: the window is not the channel's
+   * recent window, so only this message is read and the stored readings are left alone.
+   */
+  private async readLinks(cfg: DiscordConfig, guildId: string | null, channelId: string | undefined, channelName: string, message: string, window: WindowMessage[], oneMessage: boolean): Promise<LinkReport | null> {
+    if (!guildId || !channelId) return null;
+    const server = resolveServer(guildId, cfg, deployConfig.servers);
+    if (server.link_reading !== true || server.step === 'silent' || effectiveStep(channelId, channelName, cfg, server) === 'silent') return null;
+    if (oneMessage) return this.linkReader.read(message, channelId);
+    const ordered = [...window].sort((a, b) => a.timestampMs - b.timestampMs);
+    let at = ordered.length - 1;
+    while (at >= 0 && (ordered[at].isFromMe || ordered[at].content !== message)) at -= 1;
+    // The bot's own messages are never a source of links: its notes list the addresses it read.
+    const texts = (messages: WindowMessage[]) => messages.filter((m) => !m.isFromMe).map((m) => m.content);
+    return this.linkReader.read(message, channelId, {
+      guildId,
+      earlier: texts(at < 0 ? ordered : ordered.slice(0, at)).reverse(),
+      later: at < 0 ? [] : texts(ordered.slice(at + 1)),
+    });
   }
 
   /** Wire the shared sticker anti-repeat history. Optional — leave unset and
@@ -300,6 +335,8 @@ export class PresenceEngine {
     recall?: RecallParam,
     requestContext: ModelRequestContext = { mode: 'direct reply' },
     images: MessageAttachment[] = [],
+    // False for a reply that carries fetched web content: the provider is not asked to add identity text.
+    allowIdentity = true,
   ): Promise<{ text: string; engine: string; model: string; memoryNodes: unknown[]; recallMs?: number; systemPrompt: string; exhausted?: boolean }> {
     // Image turns run a different chain entirely — the free NVIDIA primaries
     // are text-only, so offering them an image buys a confidently blind answer.
@@ -332,7 +369,7 @@ export class PresenceEngine {
       // the model service to assemble identity on the generation call itself. New
       // the model service fails closed if the canonical Core cannot be loaded.
       const recallForThisCall = !prepared && i === 0 ? recall : undefined;
-      let result = await this.modelProvider.complete(target, effectiveSystem, userContent, maxTokens, recallForThisCall, !prepared, images);
+      let result = await this.modelProvider.complete(target, effectiveSystem, userContent, maxTokens, recallForThisCall, allowIdentity && !prepared, images);
 
       if (!result.ok && result.retired && this.succession) {
         // Retired on this very call: find its successor and give this reply to
@@ -342,7 +379,7 @@ export class PresenceEngine {
           target = next;
           // Same recall as the retired call got: this is still the first real
           // attempt at this reply, so its memory context must not be dropped.
-          result = await this.modelProvider.complete(target, effectiveSystem, userContent, maxTokens, recallForThisCall, !prepared, images);
+          result = await this.modelProvider.complete(target, effectiveSystem, userContent, maxTokens, recallForThisCall, allowIdentity && !prepared, images);
         }
       }
 
@@ -354,7 +391,7 @@ export class PresenceEngine {
         });
         // Prepared recall is already inside effectiveSystem. On the legacy
         // path, no recall on retry because it was already spent/attempted.
-        result = await this.modelProvider.complete(target, effectiveSystem, userContent, maxTokens, undefined, !prepared, images);
+        result = await this.modelProvider.complete(target, effectiveSystem, userContent, maxTokens, undefined, allowIdentity && !prepared, images);
       }
 
       // the model service full sight: a draft that lifts a PRIVATE recall item is withheld and the next
@@ -902,7 +939,7 @@ ${say('reply.intro', { private_register: say('draft.private_register') })}${hidd
   async respond(
     channelName: string,
     window: WindowMessage[],
-    memory?: PresenceMemory,
+    memory?: PresenceMemory | (() => Promise<PresenceMemory | undefined>),
     // The person being REPLIED TO — not "is the owner somewhere in the window".
     // Defaults to false: private register requires an explicit the owner addressee.
     addresseeIsOwner = false,
@@ -930,24 +967,45 @@ ${say('reply.intro', { private_register: say('draft.private_register') })}${hidd
     // A caller that answers from exactly one message passes it as the whole window. `note` is one extra line for
     // the prompt. The door is skipped (the caller chose this message) and the model is told part of the room is out of view.
     only?: { note?: string },
-  ): Promise<{ text: string; stickerId: string | null; react?: string | null; ctx?: GenerationContext; modelChainExhausted?: boolean }> {
+  ): Promise<{ text: string; stickerId: string | null; react?: string | null; ctx?: GenerationContext; modelChainExhausted?: boolean; linkReply?: boolean }> {
     // THE DOOR — redact BEFORE the transcript is built, so an
     // ignored author cannot reach the model through any caller of respond().
     // A one-message answer carries no stored memory: the caller's text is the whole context (no notes, no recall).
     if (only) { markWindowHidden(window); memory = undefined; }
     else window = this.redactAtTheDoor(window);
+
+    const cfg = await this.liveConfig();
+    const linked = triggerText ?? [...window].reverse().find((m) => !m.isFromMe)?.content ?? '';
+    const links = await this.readLinks(cfg, place.guild_id, channelId, channelName, linked, window, !!only);
+    if (links) {
+      // Keep deployment persona, private notes and recall out of a request that contains untrusted web
+      // text. The conversation stays: it is what the channel can already see.
+      const shown = renderWindowForModel(window, this.selfId);
+      const result = await this.modelComplete(
+        `${LINK_SYSTEM_RULE}${hiddenContextLine(windowHidden(window))}`,
+        `Recent messages (oldest first):\n${formatTranscript(shown, this.now(), cfg.timezone)}\n\nAnswer this message:\n${linked}\n\n${buildLinkBlock(links)}`,
+        500,
+        undefined,
+        { channelId, channelName, mode: 'direct reply' },
+        collectImages(shown),
+        false,
+      );
+      const answer = stripAddressDeliberation(stripLeadingTranscriptEcho(result.text, shown, cfg.timezone)).trim();
+      const safeAnswer = !addresseeIsOwner && leaksPrivateRegister(answer) ? '' : answer;
+      // No answer means no reply, as on any other path: the note never goes out alone.
+      return { text: safeAnswer ? withLinkNote(safeAnswer, links) : '', stickerId: null, modelChainExhausted: result.exhausted, linkReply: true };
+    }
+    if (typeof memory === 'function') memory = await memory();
+
     const hidden = windowHidden(window);
     const onlyNote = only?.note ? `\n- ${only.note.replace(/\s+/g, ' ').trim().slice(0, 300)}` : '';
 
     const ownerHere = addresseeIsOwner;
     window = renderWindowForModel(window, this.selfId);
     const startedNow = this.now();
-    const tz = (await this.liveConfig()).timezone;
+    const tz = cfg.timezone;
     const transcript = formatTranscript(window, startedNow, tz);
 
-    // Live config at prompt-build time — same law as
-    // judge(): never cached on the instance.
-    const cfg = await this.liveConfig();
     const peopleNotes = only ? '' : await this.peopleNotesFor(window, cfg, memory);
 
     // Server stickers as vocabulary — used sparingly, like a

@@ -200,7 +200,7 @@ export function validateDocument(body: unknown, current: EditableSettings): Edit
       if (!GUILD_ID_RE.test(id)) bad('server ids must be Discord ids (15-25 digits)');
       if (!isObj(patch)) bad('each server must be an object');
       const p = patch as Record<string, any>;
-      onlyKeys(p, ['step', 'mode', 'presence_level', 'context_log', 'stickers', 'rules'], `servers.${id}`);
+      onlyKeys(p, ['step', 'mode', 'presence_level', 'context_log', 'stickers', 'link_reading', 'rules'], `servers.${id}`);
       const cur: ServerEntry = { ...(out.servers[id] ?? {}) };
       if (p.step !== undefined) {
         if (p.step !== null && !isStep(p.step)) bad('server step must be null (same as the main dial), silent, reply_only, reserved, balanced, sociable or chatty');
@@ -226,6 +226,7 @@ export function validateDocument(body: unknown, current: EditableSettings): Edit
         if (p.stickers !== null && typeof p.stickers !== 'boolean') bad('server stickers must be true, false or null (same as the global switch)');
         cur.stickers = p.stickers;
       }
+      if (p.link_reading !== undefined) cur.link_reading = bool(p.link_reading, 'link_reading');
       if (p.rules !== undefined) {
         if (!isObj(p.rules)) bad('server rules must be an object');
         onlyKeys(p.rules, ['quiet_hours', 'focus', 'away', 'copy_to_owner'], `servers.${id}.rules`);

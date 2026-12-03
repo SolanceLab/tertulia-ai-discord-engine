@@ -30,6 +30,8 @@ export interface ResolvedServer {
   context_log: ServerContextLog | null;
   /** Whether the bot adds this server's own stickers; null = follow the global `stickers_enabled`. */
   stickers: boolean | null;
+  /** The bot opens links in a message it is answering. Absent = off. */
+  link_reading?: boolean;
   rules: ServerRules;
 }
 
@@ -44,6 +46,8 @@ export interface ServerEntry {
   context_log?: ServerContextLog | null;
   /** true/false = this server's own stickers on/off; absent or null = the global `stickers_enabled`. */
   stickers?: boolean | null;
+  /** true = open links in a message being answered; absent = off. */
+  link_reading?: boolean;
   rules?: Partial<ServerRules>;
 }
 export type ServerMap = Record<string, ServerEntry>;
@@ -84,6 +88,7 @@ export function parseServerEntry(rawIn: unknown): ServerEntry {
     if (c) out.context_log = c;
   }
   if (typeof raw.stickers === 'boolean' || raw.stickers === null) out.stickers = raw.stickers;
+  if (typeof raw.link_reading === 'boolean') out.link_reading = raw.link_reading;
   if (isObj(raw.rules)) {
     const rules: Partial<ServerRules> = {};
     if (typeof raw.rules.quiet_hours === 'boolean') rules.quiet_hours = raw.rules.quiet_hours;
@@ -124,7 +129,9 @@ function overlay(base: ResolvedServer, e: ServerEntry | undefined, weakOk: boole
   if (!e) return base;
   let step = entryStep(e);
   if (step === undefined && weakOk) step = stepFromLevel(e.presence_level) ?? (e.mode === 'home' ? null : undefined);
+  const linkReading = e.link_reading ?? base.link_reading;
   return {
+    ...(linkReading !== undefined ? { link_reading: linkReading } : {}),
     step: step !== undefined ? step : base.step,
     context_log: e.context_log !== undefined ? e.context_log : base.context_log,
     stickers: e.stickers !== undefined ? e.stickers : base.stickers,

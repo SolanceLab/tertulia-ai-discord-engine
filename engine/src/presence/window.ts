@@ -8,6 +8,7 @@ import type { GenerationContext } from '../generation-context.js';
 import { identity } from '../config/identity.js';
 import { deployConfig } from '../config/deployment-config.js';
 import { zonedHHMM, resolveTimezone } from '../config/timezone.js';
+import { isLinkReplyContent } from '../link-reader.js';
 
 // ── A single message in the window the judge reads ──────────────────────────
 export interface WindowMessage {
@@ -388,6 +389,7 @@ export function renderWindowForModel(window: WindowMessage[], selfId: string | n
   for (const m of window) if (m.authorId && m.authorName) names.set(m.authorId, m.authorName);
   const self = selfId ?? window.find((m) => m.isFromMe)?.authorId ?? null;
   return window.map((m) => {
+    if (m.isFromMe && isLinkReplyContent(m.content)) return { ...m, content: '[Link reader reply]' };
     const users = m.mentionedUsers?.length ? new Map(m.mentionedUsers.map((u) => [u.id, u] as const)) : undefined;
     const content = resolveMentions(m.content, self, names, users);
     return content === m.content ? m : { ...m, content };

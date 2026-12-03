@@ -701,7 +701,6 @@ discordClient.on('mention', async (event: MentionEvent) => {
       // module already uses elsewhere on hot paths.
       window = stripIgnoredMessages(window, presenceConfig.getCached().ignored_user_ids, botUserId);
       fillReplyAuthorNames(window);
-      const memoryContext = await memory.getMemoryContext();
       const stickerRoster = await discordClient.stickersFor(event.message?.guildId ?? null, presenceConfig.getCached());
       // channelId passed through (Task 5, §8.1) so respond()'s sticker
       // anti-repeat filter can check the shared StickerHistory. triggerText
@@ -711,7 +710,7 @@ discordClient.on('mention', async (event: MentionEvent) => {
       // Typing while the answer is written — the owner's mention is always answered. Typing stays off once
       // another path (the focus mode catch) has claimed this message, so it never shows for a reply that will not come.
       const engineNow = presenceEngine;
-      const reply = await discordClient.withTypingIn(event.channelId, () => engineNow.respond(event.channelName, window, memoryContext, true, stickerRoster, event.channelId, event.content, recallPlaceFor(event.message?.guildId ?? null)), () => !speakerLock.isClaimed(event.message.id));
+      const reply = await discordClient.withTypingIn(event.channelId, () => engineNow.respond(event.channelName, window, () => memory.getMemoryContext(), true, stickerRoster, event.channelId, event.content, recallPlaceFor(event.message?.guildId ?? null)), () => !speakerLock.isClaimed(event.message.id));
 
       let reactionLanded = false;
       if (reply.react || reply.text) {
@@ -737,6 +736,7 @@ discordClient.on('mention', async (event: MentionEvent) => {
           undefined,
           event.message.id,
           reply.stickerId ? [reply.stickerId] : undefined,
+          reply.linkReply ? { linkReply: true } : undefined,
         );
         // Sticker was only actually attached on THIS attempt — record before
         // a possible text-only retry clobbers `sent` (Task 5, §8.1).
@@ -744,7 +744,7 @@ discordClient.on('mention', async (event: MentionEvent) => {
         if (!sent && reply.stickerId) {
           // Sticker send failed — retry text-only so the reply still lands.
           logger.info('Cloud', 'mention reply sticker send failed — retrying text-only', { stickerId: reply.stickerId });
-          sent = await discordClient.sendMessage(event.channelId, reply.text, undefined, event.message.id);
+          sent = await discordClient.sendMessage(event.channelId, reply.text, undefined, event.message.id, undefined, reply.linkReply ? { linkReply: true } : undefined);
         }
         // Context Log capture — register against whichever
         // send actually landed (sticker attempt or text-only retry).

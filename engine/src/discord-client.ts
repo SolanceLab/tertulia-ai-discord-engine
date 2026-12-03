@@ -4,6 +4,7 @@ import {
   AttachmentBuilder,
   PermissionFlagsBits,
   AuditLogEvent,
+  MessageFlags,
   Guild,
   ActivityType,
   DMChannel,
@@ -75,6 +76,7 @@ import * as admin from './discord/admin.js';
 import { type PlainEmbed, embedsOf, embedsToApi } from './discord/embeds.js';
 import { reactionStore, buildReactions, normalizeReactionEmoji } from './reaction-store.js';
 import type { WindowReaction } from './presence/window.js';
+import { isLinkReplyContent } from './link-reader.js';
 import type { ConsiderChannelOpts, ServerChannels, FileAttachment, MentionEvent } from './discord/helpers.js';
 import { replyParentId, newestNonBotMessageId, mentionsBot, shouldCollectContextLogMessage } from './discord/helpers.js';
 
@@ -825,7 +827,8 @@ export class DiscordClient extends EventEmitter {
       // pipeline.
       if (
         this.contextCollector &&
-        shouldCollectContextLogMessage(message.author.id, this.botUserId)
+        shouldCollectContextLogMessage(message.author.id, this.botUserId) &&
+        !isLinkReplyContent(message.content ?? '')
       ) {
         try {
           this.contextCollector.observe({
@@ -1486,7 +1489,7 @@ export class DiscordClient extends EventEmitter {
     }];
     const reply = await this.withTypingIn(channelId, () => engine.respond(channelName, window, undefined, false, [], channelId, message.content || '', recallPlaceFor(message.guildId), { note }), () => !this.guestSpeechHeld());
     if (!reply.text || this.guestSpeechHeld()) return false;
-    const posted = await this.sendMessage(channelId, reply.text, undefined, message.id);
+    const posted = await this.sendMessage(channelId, reply.text, undefined, message.id, undefined, reply.linkReply ? { linkReply: true } : undefined);
     if (!posted) return false;
     engine.recordSpoke(channelId, posted.id);
     if (reply.ctx) this.generationContext?.register(posted.id, reply.ctx);
@@ -2018,13 +2021,14 @@ export class DiscordClient extends EventEmitter {
                 undefined,
                 replyAnchorId,
                 reply.stickerId ? [reply.stickerId] : undefined,
+                reply.linkReply ? { linkReply: true } : undefined,
               );
               // Sticker was only actually attached on THIS attempt — record
               // before a possible text-only retry clobbers `posted`.
               if (posted && reply.stickerId) this.stickerHistory.record(channelId, reply.stickerId);
               if (!posted && reply.stickerId && !this.guestSpeechHeld()) {
                 logger.info('Presence', 'ambient mention-reply sticker send failed — retrying text-only', { channelId, stickerId: reply.stickerId });
-                posted = await this.sendMessage(channelId, reply.text, undefined, replyAnchorId);
+                posted = await this.sendMessage(channelId, reply.text, undefined, replyAnchorId, undefined, reply.linkReply ? { linkReply: true } : undefined);
               }
               if (posted) {
                 engine.recordSpoke(channelId, posted.id);
@@ -2368,7 +2372,7 @@ export class DiscordClient extends EventEmitter {
     attachments?: FileAttachment[],
     replyToMessageId?: string,
     stickerIds?: string[],
-    sendOptions?: { ownerDirected?: boolean; embeds?: PlainEmbed[]; quietReply?: boolean; throwIfDenied?: boolean }
+    sendOptions?: { ownerDirected?: boolean; embeds?: PlainEmbed[]; quietReply?: boolean; throwIfDenied?: boolean; linkReply?: boolean }
   ): Promise<Message | null> {
     try {
       const channel = await this.client.channels.fetch(channelId);
@@ -2392,7 +2396,7 @@ export class DiscordClient extends EventEmitter {
         const textChannel = channel as TextChannel | DMChannel | ThreadChannel;
 
         // Build message options
-        const messageOptions: { content?: string; files?: AttachmentBuilder[]; reply?: { messageReference: string; failIfNotExists?: boolean }; stickers?: string[]; allowedMentions?: MessageMentionOptions; embeds?: any[] } = {};
+        const messageOptions: { content?: string; files?: AttachmentBuilder[]; reply?: { messageReference: string; failIfNotExists?: boolean }; stickers?: string[]; allowedMentions?: MessageMentionOptions; embeds?: any[]; flags?: MessageFlags.SuppressEmbeds } = {};
 
         // Model-generated text never pings @everyone, @here or a role. Only an
         // owner-directed send (the MCP tools, the /api/send-message route) may
@@ -2400,6 +2404,12 @@ export class DiscordClient extends EventEmitter {
         if (!sendOptions?.ownerDirected) {
           // quietReply keeps the reply reference but does not notify the replied-to author.
           messageOptions.allowedMentions = sendOptions?.quietReply ? { ...MODEL_ALLOWED_MENTIONS, repliedUser: false } : MODEL_ALLOWED_MENTIONS;
+        }
+
+        // A reply built on web content pings nobody and draws no link previews.
+        if (sendOptions?.linkReply) {
+          messageOptions.allowedMentions = { parse: [], repliedUser: false };
+          messageOptions.flags = MessageFlags.SuppressEmbeds;
         }
 
         if (content) {

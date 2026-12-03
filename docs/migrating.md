@@ -27,6 +27,8 @@ A test (`engine/src/migrating-doc.test.ts`) fails the build when a name the engi
 
 Nothing you set stops working.
 
+New in 2.3.1, nothing to set: long private answers come as several private messages, your agent can answer the same ask again (privately while Discord allows, then by DM, for up to 24 hours), and each draft card names where Post will go.
+
 New in 2.3.0, nothing to set:
 
 - A Discuss button next to Post and Discard on every private draft card (agent answers, `/aside` drafts, Reply as). It opens a pop-up box for your note; the answer comes back privately. No new permission or command; the bot needs no restart beyond the update.

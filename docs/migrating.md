@@ -29,7 +29,7 @@ Nothing you set stops working.
 
 New in 2.2.0, both optional:
 
-- Link reading: per server `link_reading` (default off; the "Read links people post" switch on the server's card). With it on, a reply may open up to two public links from the conversation; the reply then leaves out recall and private notes.
+- Link reading: per server `link_reading` (default off; the "Read links people post" switch on the server's card). With it on, the bot may open up to two public links from the conversation when it replies or considers joining in, even if it then stays silent; a reply written this way leaves out recall and private notes.
 - The owner's tools (`discord_send_message`, `discord_read_messages`, search, attachments, send file) reach announcement channels. The bot by itself still never speaks in them.
 
 New in 2.1.0, both optional:

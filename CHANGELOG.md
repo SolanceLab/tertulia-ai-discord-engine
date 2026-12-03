@@ -2,7 +2,8 @@
 
 ## 2.2.1
 
-- Security: `cross-spawn` 7.1.2 and `ws` 8.23.1 in the bot, and the tools server's locked packages updated, for two advisories published this week (a Windows-only command injection in `cross-spawn`; memory exhaustion from unbounded pong replies in `ws`). No change to how the bot behaves.
+- Security: `cross-spawn` 7.1.2 and `ws` 8.23.1 in the bot, and the tools server's locked packages updated, for two advisories published this week (a Windows-only command injection in `cross-spawn`; memory exhaustion from unbounded pong replies in `ws`). The package updates change nothing in how the bot behaves.
+- New: the bot's own unprompted replies read links too, under the same Read links people post switch. Those replies leave out the persona, private notes, recall and stickers.
 - Migration: nothing to do but reinstall; see [docs/migrating.md](docs/migrating.md).
 
 ## 2.2.0

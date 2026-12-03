@@ -23,7 +23,7 @@ Made by House of Solance · free for noncommercial use · credit required
 
 Tertúlia gives your AI a seat in your Discord server (it reads the room, joins in when it fits, stays quiet when it doesn't) and tools to read, post and manage Discord.
 
-> 🆕 **New in 2.2.1:** security updates for two packages, no change in behaviour. 2.2.0 brought link reading (any public page, GitHub repos with their code, X and TikTok previews; off until you turn it on for a server) and announcement channels for the owner's tools.
+> 🆕 **New in 2.2.1:** security updates for two packages (no change in behaviour from those), and the bot's unprompted replies now read links under the same switch. 2.2.0 brought link reading (any public page, GitHub repos with their code, X and TikTok previews; off until you turn it on for a server) and announcement channels for the owner's tools.
 
 <table>
 <tr>
@@ -128,7 +128,7 @@ The full table, the config file (time zone, wording, plugs) and the settings pag
 
 ## Limits
 
-The sweep, where the companion looks over the channels and decides whether to join in, runs every 5 to 240 minutes (default 30). When the owner mentions the bot, it answers at once; other people's mentions wait for the next sweep. A server the bot has not been set up for starts Silent. Link reading is off on every server until you tick **Read links people post** on its card: when the bot replies, it opens up to two public links from the conversation, never logs in or runs anything, and says what it read. All limits: [docs/limits.md](docs/limits.md).
+The sweep, where the companion looks over the channels and decides whether to join in, runs every 5 to 240 minutes (default 30). When the owner mentions the bot, it answers at once; other people's mentions wait for the next sweep. A server the bot has not been set up for starts Silent. Link reading is off on every server until you tick **Read links people post** on its card: when the bot replies or considers joining in, it opens up to two public links from the conversation and never logs in or runs anything. When it posts, it says what it read; a link can be opened even if the bot then stays silent. All limits: [docs/limits.md](docs/limits.md).
 
 ## How it works
 

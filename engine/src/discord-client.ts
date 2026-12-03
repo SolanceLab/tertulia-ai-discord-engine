@@ -2260,19 +2260,21 @@ export class DiscordClient extends EventEmitter {
         return;
       }
 
+      const sendOptions = result.linkReply ? { linkReply: true } : undefined;
       let posted = await this.sendMessage(
         channelId,
         result.message!,
         undefined,
         undefined,
         result.stickerId ? [result.stickerId] : undefined,
+        sendOptions,
       );
       // Sticker was only actually attached on THIS attempt — record before a
       // possible text-only retry clobbers `posted` (Task 5, §8.1).
       if (posted && result.stickerId) this.stickerHistory.record(channelId, result.stickerId);
       if (!posted && result.stickerId && !(this.guestSpeechHeld() && !opts.triggerMessage?.isFromOwner)) {
         logger.info('Presence', 'considerChannel post sticker send failed — retrying text-only', { channelId, stickerId: result.stickerId });
-        posted = await this.sendMessage(channelId, result.message!);
+        posted = await this.sendMessage(channelId, result.message!, undefined, undefined, undefined, sendOptions);
       }
       if (posted) {
         engine.recordSpoke(channelId, posted.id);

@@ -1,6 +1,7 @@
 // Tertúlia — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 /**
- * link-reader.ts — opens the links in the conversation being answered and hands back what was read.
+ * link-reader.ts — opens the links in the conversation being answered, or being looked at by the ambient judge,
+ * and hands back what was read.
  * Read-only and rule-driven: the model never chooses what is fetched. Nothing is cloned or run, and
  * pages are parsed without executing scripts or loading anything they point at.
  * What comes back is untrusted: it goes into one marked block of the model request and nowhere else.

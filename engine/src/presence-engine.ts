@@ -107,6 +107,8 @@ export interface JudgeResult {
   // early-return silence (no model call was ever made) — never fabricated.
   ctx?: GenerationContext;
   modelChainExhausted?: boolean;
+  // The decision was made on fetched web content: the send pings nobody and draws no previews.
+  linkReply?: boolean;
 }
 
 // Reactions in the room. Exported so the prompt-proof test can remove exactly this text
@@ -116,6 +118,22 @@ export const REACT_JSON_FIELD = ', "react": "<one emoji, or null>"';
 export const REACT_JUDGE_SENTENCE = 'You may react with one emoji instead of speaking (or with your message) when a reaction says enough; null if not.';
 /** A reaction-only decision is lighter than speaking: it spends no speak budget, but is capped per channel. */
 export const REACTIONS_PER_CHANNEL_PER_HOUR = 6;
+
+/** The judge's output contract, shared by the ordinary judge and the one that has read links. */
+function judgeContract(withSticker: boolean): string {
+  return `Reply with ONLY a JSON object, no prose:
+{"speak": <true|false>, "reason": "<short why>", "message": "<what you'd say, or null>"${withSticker ? ', "sticker": "<sticker name from the list above, or null>"' : ''}${REACT_JSON_FIELD}}
+${REACT_JUDGE_SENTENCE}
+If in any doubt, {"speak": false}. If you speak, keep it Discord-short — a line or two, warm, in your voice, never an essay.`;
+}
+
+// The step in neutral words, for the judge that has read links: stepDirective() carries the deployment's wording.
+const LINK_STEP_NOTES: Record<AmbientStep, string> = {
+  reserved: 'Presence: reserved. Mostly watch; speak only when someone clearly needs it.',
+  balanced: 'Presence: balanced. Speak when there is a real opening.',
+  sociable: 'Presence: sociable. A short, apt line is welcome more often.',
+  chatty: 'Presence: chatty. Take the openings the room offers.',
+};
 
 // The register law and its vocabulary now live in one module, imported by both
 // enforcers (this engine and the away branch) — see reserved-register.ts for
@@ -231,14 +249,15 @@ export class PresenceEngine {
     return cfg;
   }
 
-  // Opens the links of a message being answered, where the server's `link_reading` setting is on.
+  // Opens the links of a message being answered or of a window the ambient judge is looking at, where the server's `link_reading` setting is on.
   private linkReader = new LinkReader();
   setLinkReader(reader: LinkReader): void {
     this.linkReader = reader;
   }
 
   /**
-   * The links of the message being answered and of the earlier messages in its window, read.
+   * The links of the message being answered (for the ambient judge: the newest message from someone else) and
+   * of the earlier messages in its window, read.
    * null = off here, a silent channel, a DM, or no link. `oneMessage`: the window is not the channel's
    * recent window, so only this message is read and the stored readings are left alone.
    */
@@ -675,6 +694,12 @@ export class PresenceEngine {
     // the one CURRENTLY speaking, not merely present somewhere in the window.
     const ownerActive = ownerIsActiveSpeaker(window);
     const ownerHere = ownerIsPresent(window);
+    // Links in the window are read before anyone decides. The newest message from someone else stands in for
+    // "the message being answered"; ambientBlocked() has guaranteed there is one.
+    const trigger = window.filter((m) => !m.isFromMe).reduce((a, b) => (b.timestampMs >= a.timestampMs ? b : a));
+    const cfg0 = await this.liveConfig();
+    const links = await this.readLinks(cfg0, place.guild_id, channelId, channelName, trigger.content, window, false);
+    if (links) return this.judgeWithLinks(cfg0, links, channelId, channelName, window, ambientStep, ownerActive);
     window = renderWindowForModel(window, this.selfId);
     const startedNow = this.now();
     const tz = (await this.liveConfig()).timezone;
@@ -720,10 +745,7 @@ ${stickerSection}
 Recent messages (oldest first):
 ${transcript}
 
-Reply with ONLY a JSON object, no prose:
-{"speak": <true|false>, "reason": "<short why>", "message": "<what you'd say, or null>"${stickerSection ? ', "sticker": "<sticker name from the list above, or null>"' : ''}${REACT_JSON_FIELD}}
-${REACT_JUDGE_SENTENCE}
-If in any doubt, {"speak": false}. If you speak, keep it Discord-short — a line or two, warm, in your voice, never an essay.`;
+${judgeContract(!!stickerSection)}`;
 
     // Context Log capture — time the whole modelComplete() call for
     // processing_time_ms; engine/model come back directly on the result
@@ -813,6 +835,58 @@ If in any doubt, {"speak": false}. If you speak, keep it Discord-short — a lin
       result = { ...result, stickerId: null };
     }
     return result;
+  }
+
+  /**
+   * The ambient judge when the window holds read links. As in respond()'s link path, a request that contains
+   * untrusted web text carries no persona, private notes, recall or stickers, and asks for no identity text.
+   * No ctx on any path, so nothing from it reaches the context log.
+   */
+  private async judgeWithLinks(
+    cfg: DiscordConfig,
+    links: LinkReport,
+    channelId: string,
+    channelName: string,
+    window: WindowMessage[],
+    step: AmbientStep,
+    ownerActive: boolean,
+  ): Promise<JudgeResult> {
+    const shown = renderWindowForModel(window, this.selfId);
+    const now = this.now();
+    const tz = cfg.timezone;
+    const system = `${LINK_SYSTEM_RULE}
+
+This is an unprompted look at the channel: nobody asked you anything, so decide whether to speak rather than answering by default. Silence is your resting state; speak only on a real opening. If the conversation is heavy (someone hurting, grieving, venting), give one warm line or silence. Keep it a line or two. Never copy speaker labels, usernames or numbers into your message.
+${LINK_STEP_NOTES[step]}
+
+Channel: #${channelName}
+${nowLine(now, tz)}${hiddenContextLine(windowHidden(window))}
+
+${judgeContract(false)}`;
+    const { text, exhausted } = await this.modelComplete(
+      system,
+      `Recent messages (oldest first):\n${formatTranscript(shown, now, tz)}\n\n${buildLinkBlock(links)}`,
+      500,
+      undefined,
+      { channelId, channelName, mode: 'ambient judge' },
+      collectImages(shown),
+      false,
+    );
+    const silence = (reason: string, react?: string | null): JudgeResult =>
+      ({ speak: false, reason, message: null, stickerId: null, react, modelChainExhausted: exhausted, linkReply: true });
+    const parsed = this.parseJudge(text, []);
+    if (!parsed) return silence('unparseable judge output — defaulting to silence');
+    const raw = parsed.message == null ? '' : stripLeadingTranscriptEcho(parsed.message, shown, tz);
+    if (parsed.speak && !raw.trim()) return silence('speak with empty message', parsed.react);
+    if (parsed.speak && !ownerActive && leaksPrivateRegister(raw)) {
+      return silence(`suppressed by addressee law — private register while ${identity.owner_name} is not the active speaker`);
+    }
+    if (!parsed.speak) return silence(parsed.reason, parsed.react);
+    // No stickers here; a stray sticker line is still taken out of the words.
+    const message = extractInlineSticker(raw, []).text.trim();
+    // The note never goes out alone.
+    if (!message) return silence('speak with empty message', parsed.react);
+    return { ...parsed, message: withLinkNote(message, links), stickerId: null, modelChainExhausted: exhausted, linkReply: true };
   }
 
   /**

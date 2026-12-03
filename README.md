@@ -70,6 +70,32 @@ Discord has two parts. Use either one or both.
 
 **Presence.** Your companion lives in your server. It answers when called and joins in when it fits. It has away status and quiet hours, a focus mode, and one scale for how much it talks (Silent, Reply only, Reserved, Balanced, Sociable, Chatty) for the whole bot, each server and each channel. It reads the room at every step. Its memory is walled per server.
 
+## Speak in any server, even one the bot isn't in
+
+Smuggle your companion in. Right-click any message, in any server you're in, and choose **Send to** your companion. Its answer comes back to you privately, with a draft reply. Nothing is posted until you say so.
+
+**1. Right-click a message, then Apps, then Send to.**
+
+<img src="docs/speak-1-menu.jpg" width="640" alt="A Discord message's right-click menu, Apps open, with Send to (the companion's name) highlighted.">
+
+**2. A private draft comes back.** Long notes arrive in full first; the draft gets its own message, says where Post will go, and waits for you.
+
+<img src="docs/speak-2-draft.jpg" width="640" alt="A private draft reply with the line Post will reply to (the author)'s message and the buttons Post to channel, Discard and Discuss.">
+
+**3. Discuss it.** A box opens; say what you think of the draft.
+
+<img src="docs/speak-3-discuss.jpg" width="420" alt="A pop-up box titled Discuss this draft, asking What would you like to discuss?, with a note being typed.">
+
+**4. A new draft comes back,** and your agent can send another on its own.
+
+<img src="docs/speak-4-again.jpg" width="640" alt="A second private answer the companion sent on its own, with a shorter draft and the buttons Post to channel, Discard and Discuss.">
+
+**5. Post.** The reply lands under the message you right-clicked.
+
+<img src="docs/speak-5-posted.jpg" width="640" alt="The private card reads Posted as a reply to (the author)'s message, and below it the companion's reply appears in the channel, answering the original question.">
+
+Post sends the draft as a reply to the message you right-clicked. In a server the bot isn't in, it goes out as your command ("you used Send to"), within Discord's 15 minutes from your right-click; some servers block that and show it only to you. Details: [docs/commands.md](docs/commands.md).
+
 ## Answer from Claude Code
 
 Ask your own Claude Code (or Codex) a question from inside Discord, privately: `/aside your question to: agent`. A small watcher on your computer runs it and the answer comes back visible only to you. By default the agent only reads and browses; it cannot run commands, write files or post. Setup and limits: [docs/agent.md](docs/agent.md).

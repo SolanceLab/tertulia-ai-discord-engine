@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.1
+
+- Security: `cross-spawn` 7.1.2 and `ws` 8.23.1 in the bot, and the tools server's locked packages updated, for two advisories published this week (a Windows-only command injection in `cross-spawn`; memory exhaustion from unbounded pong replies in `ws`). No change to how the bot behaves.
+- Migration: nothing to do but reinstall; see [docs/migrating.md](docs/migrating.md).
+
 ## 2.2.0
 
 - New: the bot can read links. With `link_reading` on for a server (off by default; set it with `{"servers": {"<server id>": {"link_reading": true}}}` with the "Read links people post" switch on each server's card in the settings page, through the settings API, or in the config file), a direct reply opens up to 2 links, from the message being answered and then from the earlier messages of the recent window, newest first: public https pages, public GitHub repositories (README, file list, licence and chosen files at one commit), and the public previews of X and TikTok posts. The reply ends with what was read and skipped, pings nobody and shows no link previews, and is written without the persona, memory recall or stored notes (the recent messages still go with it). While a read link stays in the window, every direct reply there is written this way. A reading is kept in the process while the message holding its link stays in the channel's recent window (6 hours at most, 20 per channel), so a later reply reuses it, marked with the time it was read; it is gone on restart or when the setting is turned off. Nothing is read in a silent channel or a DM. Private and internal addresses are blocked. Optional: `GITHUB_TOKEN` (read-only, public repositories) raises GitHub's request limit. Adds the `@mozilla/readability`, `linkedom` and `undici` dependencies.

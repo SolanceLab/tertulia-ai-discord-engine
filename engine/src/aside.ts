@@ -54,26 +54,9 @@ export function asideCommand(
 
 export const FOLLOWUP_DEFAULT_NAME = 'followup';
 
-/** The follow-up command: continues the last private Agent window answer in this channel. Same shape as the aside. */
-export function followupCommand(name: string = FOLLOWUP_DEFAULT_NAME, description: string = 'Continue your last private agent answer in this channel. Only you see it.') {
-  return {
-    name,
-    type: 1,
-    description,
-    integration_types: [1],
-    contexts: [0, 1, 2],
-    options: [
-      { type: 3, name: 'message', description: 'What you want to add or ask next', required: true, max_length: ASIDE_QUESTION_MAX },
-    ],
-  };
-}
-
 /** The registered bodies for a deployment's identity (Deployment names live in its config, generic ones are the defaults). */
 export function asideCommandFor(id: Identity = identity) {
   return asideCommand(id.aside_command, { description: id.aside_to_description, choices: id.aside_choices });
-}
-export function followupCommandFor(id: Identity = identity) {
-  return followupCommand(id.followup_command, id.followup_description);
 }
 /** 'to' values: 'agent' goes to the background agent; 'model' or empty go to the model. Earlier spellings of both are still read. */
 export function asideTargetsAgent(to: string | null | undefined): boolean {
@@ -201,7 +184,7 @@ export interface AgentAside {
   /** The channel as the bot saw it (mute applied), other people's words fenced as data. */
   transcript: string;
   history: AsideTurn[];
-  /** Sent through /followup: the Mac resumes the channel's last Agent window session when it can. */
+  /** Sent through Discuss: the Mac resumes the channel's last Agent window session when it can. */
   followUpAsk?: boolean;
   /** Sent through "Send to <bot>": the pointed-at message; the transcript carries it and its context, fenced as data. */
   send?: AgentSend;
@@ -538,7 +521,7 @@ export interface AsideCommandLike {
 
 export interface AsideCommandDeps {
   commandName: string;
-  /** Name of the /followup command; absent = not served. */
+  /** Name of the retired /followup command, answered with a pointer to Discuss; absent = not served. */
   followupName?: string;
   ownerUserId: string | null;
   memory: AsideMemory;
@@ -561,12 +544,31 @@ export interface AsideCommandDeps {
 }
 
 const fit = (s: string) => (s.length > DISCORD_MAX ? `${s.slice(0, DISCORD_MAX - 1)}…` : s);
-/** The earlier card with a status line that is NEVER cut off: the body gives way, the status stays (Grok, 12 Oct). */
+const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, Math.max(0, max - 1))}…` : s);
+const QUOTE = '\n>>> ';
+const HEADING_START = '**Proposed for #';
+/**
+ * The earlier card with a status line that is NEVER cut off: the body gives way, the status stays (Grok, 12 Oct).
+ * `>>> ` quotes to the end of the message, so on a card with a quoted draft the status goes above the quote.
+ */
 export const withStatus = (body: string | undefined, status: string): string => {
-  const tail = `\n\n${status}`;
-  const room = DISCORD_MAX - tail.length;
   const b = body ?? '';
-  return `${b.length > room ? `${b.slice(0, Math.max(0, room - 1))}…` : b}${tail}`;
+  const st = cut(status, DISCORD_MAX);
+  if (st.length >= DISCORD_MAX - 2) return st;
+  // A later part of a split draft is all quote, from its first character.
+  if (b.startsWith('>>> ')) return `${st}\n${cut(b, DISCORD_MAX - st.length - 1)}`;
+  // Discord quotes from the FIRST marker to the end, so the status goes above that one (a draft may hold its own `>>> `).
+  // Only the card's own quote counts: the first marker after its last heading (a note above may hold `>>> ` text of its own).
+  const heading = b.lastIndexOf(HEADING_START);
+  const at = heading < 0 ? -1 : b.indexOf(QUOTE, heading);
+  if (at < 0) {
+    const tail = `\n\n${st}`;
+    return `${cut(b, DISCORD_MAX - tail.length)}${tail}`;
+  }
+  const line = `\n${st}`;
+  // The draft is cut from its end; only a head too long to leave any room for the quote is cut too.
+  const head = cut(b.slice(0, at), Math.max(0, DISCORD_MAX - line.length - QUOTE.length - 1));
+  return `${head}${line}${cut(b.slice(at), DISCORD_MAX - head.length - line.length)}`;
 };
 
 export function asideButtons(id: string, canPost = true) {
@@ -592,12 +594,13 @@ export function discussModal(customId: string) {
   };
 }
 
-const proposedHeading = (channelName: string) => `**Proposed for #${channelNameMarkdown(channelName)}:**\n>>> `;
+/** The draft's heading. A status line goes here, above the quote: `>>> ` quotes everything after it. */
+const proposedHeading = (channelName: string, status?: string) => `**Proposed for #${channelNameMarkdown(channelName)}:**\n${status ? `${status}\n` : ''}>>> `;
 
-function joinAside(note: string, proposal: string | null, channelName: string): string {
+function joinAside(note: string, proposal: string | null, channelName: string, status?: string): string {
   const parts: string[] = [];
   if (note) parts.push(note);
-  if (proposal) parts.push(`${proposedHeading(channelName)}${proposal}`);
+  if (proposal) parts.push(`${proposedHeading(channelName, status)}${proposal}`);
   return parts.join('\n\n') || 'Nothing to say yet.';
 }
 
@@ -608,16 +611,17 @@ export function renderAside(note: string, proposal: string | null, channelName: 
 
 /**
  * The answer in full: one message when it fits, else the note's parts and then the proposed draft in its
- * own message or messages. The buttons belong on the last one; `status` ends it.
+ * own message or messages. The buttons belong on the last one. `status` sits above the quoted draft (in the
+ * first draft part); with no proposal it ends the answer.
  */
 export function renderAsideParts(note: string, proposal: string | null, channelName: string, status?: string): string[] {
-  const tail = status ? `\n\n${status}` : '';
-  const whole = joinAside(note, proposal, channelName);
+  const tail = status && !proposal ? `\n\n${status}` : '';
+  const whole = joinAside(note, proposal, channelName, status);
   if (whole.length + tail.length <= DISCORD_MAX) return [`${whole}${tail}`];
   const max = Math.min(PART_MAX, DISCORD_MAX - tail.length);
   const parts = splitForDiscord(note, max);
   if (proposal) {
-    const heading = proposedHeading(channelName);
+    const heading = proposedHeading(channelName, status);
     splitForDiscord(proposal, max - heading.length).forEach((p, i) => parts.push(`${i === 0 ? heading : '>>> '}${p}`));
   }
   parts[parts.length - 1] += tail;
@@ -687,6 +691,10 @@ export async function handleAsideCommand(interaction: AsideCommandLike, deps: As
     await interaction.reply({ content: 'Not available.', flags: EPHEMERAL });
     return true;
   }
+  if (isFollowup) {
+    await interaction.reply({ content: `/${deps.followupName} is retired: use Discuss on the draft card instead.`, flags: EPHEMERAL });
+    return true;
+  }
   const channelId = interaction.channelId;
   if (!channelId) {
     await interaction.reply({ content: 'No channel here to read.', flags: EPHEMERAL });
@@ -695,7 +703,7 @@ export async function handleAsideCommand(interaction: AsideCommandLike, deps: As
   const question = (interaction.options.getString('message', true) ?? '').trim().slice(0, ASIDE_QUESTION_MAX);
   // Acknowledge first, privately: Discord allows 3 s and the model call takes longer.
   await interaction.deferReply({ flags: EPHEMERAL });
-  if (isFollowup || asideTargetsAgent(interaction.options.getString('to'))) {
+  if (asideTargetsAgent(interaction.options.getString('to'))) {
     if (deps.agentEnabled && !(await deps.agentEnabled())) {
       await interaction.editReply({ content: AGENT_OFF_NOTICE });
       return true;
@@ -710,13 +718,12 @@ export async function handleAsideCommand(interaction: AsideCommandLike, deps: As
     deps.agentQueue.add({
       id, channelId, guildId: interaction.guildId ?? null, channelName,
       question, transcript: renderAgentTranscript(channel?.window ?? [], { guestText: deps.agentGuestText === true }), history: deps.memory.turns(channelId),
-      ...(isFollowup ? { followUpAsk: true } : {}),
       ...(windowHidden((channel?.window ?? []) as any) ? { hiddenContext: true as const } : {}),
       createdAt: (deps.now ?? Date.now)(), claimedAt: null,
       ...(interaction.createdTimestamp ? { startedAt: interaction.createdTimestamp } : {}),
       followUp: (o) => interaction.followUp!(o),
     });
-    deps.log(isFollowup ? 'agent window follow-up queued' : 'agent window aside queued', { channelId });
+    deps.log('agent window aside queued', { channelId });
     await interaction.editReply({ content: `📨 ${agentDestination(deps.agentQueue)}. The answer will appear here, privately, or in your DMs if it takes longer than 15 minutes.` });
     return true;
   }

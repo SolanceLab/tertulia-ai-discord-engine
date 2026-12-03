@@ -3,7 +3,7 @@
 import './test-env.js';
 import { ChannelType } from 'discord.js';
 import { DiscordClient } from './discord-client.js';
-import { ASIDE_DISCUSS_PREFIX, ASIDE_POST_PREFIX, asideCommand, withStatus, ASIDE_TALK_PREFIX, ASIDE_AGENT_TALK_PREFIX, AgentAsideQueue, InteractionChannelNames, followupCommand, isSendDeniedError, linkMentions, isNoAccessError, renderAgentTranscript, DISCUSS_EXPIRED, cleanChannelName, sendOrNoAccess, botSeesChannel, channelNameMarkdown, cleanForAgentWindow, NO_PUBLIC_ROUTE_HINT, AsideMemory, renderAside, ASIDE_DRAFT_TTL_MS, ASIDE_DISCARD_PREFIX, AGENT_REPLY_WINDOW_MS, deliverAgentAnswer, handleAsideModal, dmIsBotsOwn, interactionChannelName, handleAsideButton, handleAsideCommand, massPingReason } from './aside.js';
+import { ASIDE_DISCUSS_PREFIX, ASIDE_POST_PREFIX, asideCommand, withStatus, ASIDE_TALK_PREFIX, ASIDE_AGENT_TALK_PREFIX, AgentAsideQueue, InteractionChannelNames, isSendDeniedError, linkMentions, isNoAccessError, renderAgentTranscript, DISCUSS_EXPIRED, cleanChannelName, sendOrNoAccess, botSeesChannel, channelNameMarkdown, cleanForAgentWindow, NO_PUBLIC_ROUTE_HINT, AsideMemory, renderAside, ASIDE_DRAFT_TTL_MS, ASIDE_DISCARD_PREFIX, AGENT_REPLY_WINDOW_MS, deliverAgentAnswer, handleAsideModal, dmIsBotsOwn, interactionChannelName, handleAsideButton, handleAsideCommand, massPingReason } from './aside.js';
 import { AGENT_ANSWERED_KEEP_MS, postDestinationLine, AGENT_ASK_CLOSED, AGENT_ANSWERED_MAX, renderAsideParts } from './aside.js';
 import { splitForDiscord } from './split-message.js';
 import { parseAside } from './presence-engine.js';
@@ -431,6 +431,21 @@ async function run() {
     await deliverAgentAnswer(q, mem, 'f1', { note: 'n', proposal: 'Hi.' }, { now: () => 1, newId: () => 'fd', sendDM: async () => true, log: () => {}, botCanPostIn: () => botSeesChannel(false, async () => { throw new Error('429'); }) });
     ok('fetch error in deliverAgentAnswer: Post button kept (fail open)', sent.at(-1).components?.length === 1);
   }
+  {
+    const done = '*✓ Posted in the channel.*';
+    const card = 'n\n\n**Proposed for #room:**\n*Post will send this in #room.*\n>>> Hello.\nSecond line.';
+    ok('withStatus puts the status above the quote, after the earlier lines', withStatus(card, done) === `n\n\n**Proposed for #room:**\n*Post will send this in #room.*\n${done}\n>>> Hello.\nSecond line.`);
+    const head = '**Proposed for #room:**';
+    const full = `${head}\n>>> ${'y'.repeat(2000 - head.length - 5)}`;
+    const out = withStatus(full, done);
+    ok('withStatus on a full quoted card keeps the status whole and cuts the draft', full.length === 2000 && out.length === 2000 && out.startsWith(`${head}\n${done}\n>>> y`) && out.endsWith('y…'));
+    ok('withStatus: a draft holding its own >>> still gets the status above the first quote', withStatus('**Proposed for #room:**\n>>> First line.\n>>> Second line.', done) === `**Proposed for #room:**\n${done}\n>>> First line.\n>>> Second line.`);
+    ok('withStatus: never over 2000, whatever the status length', ['note', '>>> draft', 'heading\n>>> draft'].every((b) => withStatus(b, 'x'.repeat(2000)).length <= 2000 && withStatus(b, 'x'.repeat(1999)).length <= 2000 && withStatus(b, 'x'.repeat(1990)).length <= 2000));
+    ok('withStatus: a note with its own >>> above the card keeps the status at the card quote', withStatus('```\n>>> print(1)\n```\n\n**Proposed for #room:**\n>>> Ready.', done) === `\`\`\`\n>>> print(1)\n\`\`\`\n\n**Proposed for #room:**\n${done}\n>>> Ready.`);
+    const longNote = withStatus(`${'n'.repeat(1970)}\n\n**Proposed for #r:**\n>>> p`, done);
+    ok('withStatus keeps the status whole when the text above the quote fills the card', longNote.length <= 2000 && longNote.includes(`\n${done}\n>>> `));
+    ok('withStatus without a quote ends with the status, as before', withStatus('my note', done) === `my note\n\n${done}`);
+  }
   ok('withStatus keeps the status whole and the card under 2000', withStatus('y'.repeat(5000), '*✓ Posted in the channel.*').length === 2000 && withStatus('y'.repeat(5000), '*✓ Posted in the channel.*').endsWith('*✓ Posted in the channel.*'));
 
   // ── agent switch: off = answer privately, queue nothing ──
@@ -579,22 +594,17 @@ async function run() {
     await handleAsideCommand(mk('custom').it, { ...d('m2'), aside: async () => { model++; return { note: 'x', proposal: null }; } });
     ok('to: agent and agent window queue the agent; model and model service go to the model', q.pending().map((x) => x.id).join() === 'a1,a2' && model === 2); }
 
-  // ── /followup ──
+  // ── /followup is retired ──
   {
-    const f = followupCommand();
-    ok('followupCommand: name, user-install, required message', f.name === 'followup' && f.integration_types[0] === 1 && f.contexts.join() === '0,1,2' && f.options.length === 1 && f.options[0].name === 'message' && f.options[0].required === true && f.options[0].max_length === 1500);
-    ok('followupCommand takes a custom name', followupCommand('more').name === 'more');
     const m = new AsideMemory(now);
     const q = new AgentAsideQueue(now);
     let modelCalled = false;
     const c = command({ name: 'followup', message: 'and the second one?' });
     const d = { ...deps(m, { note: 'x', proposal: null }), followupName: 'followup', agentQueue: q, now, newId: () => 'fu-1', aside: async () => { modelCalled = true; return { note: 'x', proposal: null }; } };
     ok('a followup interaction is handled', (await handleAsideCommand(c.it, d)) === true);
-    const p = q.pending();
-    ok('it queues a AgentAside with followUp true, never calls the model service', !modelCalled && p.length === 1 && p[0].question === 'and the second one?' && (p[0] as any).follow_up === true);
-    ok('followup acknowledges privately', c.calls[0][0] === 'defer' && c.calls[0][1].flags === 64);
-    const c2 = command({ to: 'agent', message: 'plain agent window ask' });
-    await handleAsideCommand(c2.it, { ...d, newId: () => 'plain-1' });
+    ok('it answers the retired line privately, nothing else', c.calls.length === 1 && c.calls[0][0] === 'reply' && c.calls[0][1].content === '/followup is retired: use Discuss on the draft card instead.' && c.calls[0][1].flags === 64);
+    ok('it queues nothing and never calls the model', !modelCalled && q.pending().length === 0);
+    await handleAsideCommand(command({ to: 'agent', message: 'plain agent window ask' }).it, { ...d, newId: () => 'plain-1' });
     ok('a normal /bram to:agent window ask has no follow_up', q.pending().find((x) => x.id === 'plain-1')?.follow_up === undefined);
     const c3 = command({ name: 'followup', message: 'x' });
     ok('without followupName the command is not served', (await handleAsideCommand(c3.it, { ...d, followupName: undefined })) === false);
@@ -656,9 +666,9 @@ async function run() {
   }
   {
     const q = new AgentAsideQueue(now);
-    const c = command({ name: 'followup', message: 'more?' }); (c.it as any).id = 'i10'; (c.it as any).channel = null;
-    await handleAsideCommand(c.it, { ...deps(new AsideMemory(now), { note: 'x', proposal: null }), followupName: 'followup', readChannel: async () => null, agentQueue: q, now, newId: () => 'cn-3', rawChannelNames: new Map([['i10', 'Plans for Friday']]) });
-    ok('chname: /followup queues the payload name', q.pending()[0].channel_name === 'Plans for Friday');
+    const c = command({ to: 'agent', message: 'more?' }); (c.it as any).id = 'i10'; (c.it as any).channel = null;
+    await handleAsideCommand(c.it, { ...deps(new AsideMemory(now), { note: 'x', proposal: null }), readChannel: async () => null, agentQueue: q, now, newId: () => 'cn-3', rawChannelNames: new Map([['i10', 'Plans for Friday']]) });
+    ok('chname: an agent ask queues the payload name', q.pending()[0].channel_name === 'Plans for Friday');
   }
   {
     const q = new AgentAsideQueue(now);
@@ -790,13 +800,21 @@ async function run() {
     await handleAsideCommand(c.it, deps(m, { note: words(700), proposal: 'The draft.' }));
     const sent = c.calls.filter((x) => x[0] === 'edit' || x[0] === 'followUp');
     ok('long note: first fills the reply, the rest follow privately, in order', sent.length === 3 && sent[0][0] === 'edit' && sent.slice(1).every((x) => x[0] === 'followUp' && x[1].flags === 64) && flat(sent.slice(0, -1).map((x) => x[1].content).join(' ')) === words(700));
-    ok('long note: the draft has its own last message with the only buttons', sent.at(-1)[1].content === '**Proposed for #the-big-4:**\n>>> The draft.\n\n*Post will send this in #the-big-4.*' && sent.at(-1)[1].components.length === 1 && sent.slice(0, -1).every((x) => !x[1].components?.length));
+    ok('long note: the draft has its own last message with the only buttons', sent.at(-1)[1].content === '**Proposed for #the-big-4:**\n*Post will send this in #the-big-4.*\n>>> The draft.' && sent.at(-1)[1].components.length === 1 && sent.slice(0, -1).every((x) => !x[1].components?.length));
 
     const draft = words(700, 'draft');
     const c2 = command();
     await handleAsideCommand(c2.it, deps(m, { note: 'n', proposal: draft }));
     const two = c2.calls.filter((x) => x[0] === 'edit' || x[0] === 'followUp').map((x) => x[1]);
     ok('long draft: split with the quote on each part and buttons on the last', two.length === 4 && two[0].content === 'n' && two[1].content.startsWith('**Proposed for') && two.slice(2).every((x) => x.content.startsWith('>>> draft')) && two[3].components.length === 1 && two.slice(0, 3).every((x) => !x.components?.length) && two.every((x) => x.content.length <= 2000));
+    ok('long draft: the destination line is in the first draft part, above the quote', two[1].content.startsWith('**Proposed for #the-big-4:**\n*Post will send this in #the-big-4.*\n>>> draft') && two.filter((x) => x.content.includes('Post will')).length === 1);
+    const posted = '*✓ Posted in the channel.*';
+    const discarded = '*Discarded. Nothing was posted.*';
+    const last = two[3].content as string;
+    ok('long draft: Post and Discard status sit above the quote on the final part', [posted, discarded].every((st) => withStatus(last, st) === `${st}\n${last}`));
+    const fullPart = `>>> ${'y'.repeat(1996)}`;
+    const marked = withStatus(fullPart, posted);
+    ok('withStatus on a full quote-only part keeps the status whole and cuts the draft', marked.length === 2000 && marked.startsWith(`${posted}\n>>> y`) && marked.endsWith('y…'));
     ok('long draft: what Post sends is unchanged', m.takeDraft('draft-1')?.text === draft);
 
     const c3 = command();
@@ -828,7 +846,7 @@ async function run() {
     const hinted: any[] = [];
     ask(q, 'p2', async (o) => { hinted.push(o); });
     await deliverAgentAnswer(q, m, 'p2', { note: 'n', proposal: words(380, 'copy') }, { ...dd, botCanPostIn: () => false });
-    ok('a long answer with a status line keeps the draft whole', flat(hinted.slice(1).map((x) => x.content.split('>>> ')[1].split('\n\n')[0]).join(' ')) === words(380, 'copy') && hinted.at(-1).content.endsWith(`*${NO_PUBLIC_ROUTE_HINT}*`) && hinted.every((x) => x.content.length <= 2000));
+    ok('a long answer with a status line keeps the draft whole', flat(hinted.slice(1).map((x) => x.content.split('>>> ')[1].split('\n\n')[0]).join(' ')) === words(380, 'copy') && hinted[1].content.startsWith(`**Proposed for #room:**\n*${NO_PUBLIC_ROUTE_HINT}*\n>>> copy`) && hinted.every((x) => x.content.length <= 2000));
   }
 
   // ── answer again ──
@@ -872,16 +890,16 @@ async function run() {
       return sent.at(-1).content as string;
     };
     m.noteOrigin('c1', { followUp: async () => ({}), startedAt: clock, targetMessageId: 'm1', targetAuthorName: 'Mara' });
-    ok('route line: agent answer where the bot posts, even after a right-click', (await deliver('a', true)).endsWith(`\n\n${line}`));
-    ok('route line: agent answer through the right-click', (await deliver('b', false)).endsWith("\n\n*Post will reply to Mara's message.*"));
+    ok('route line: agent answer where the bot posts, even after a right-click', (await deliver('a', true)).includes(`**Proposed for #room:**\n${line}\n>>> p`));
+    ok('route line: agent answer through the right-click', (await deliver('b', false)).includes("**Proposed for #room:**\n*Post will reply to Mara's message.*\n>>> p"));
 
     const model = async (member: boolean) => {
       const c = command();
       await handleAsideCommand(c.it, { ...deps(m, { note: 'n', proposal: 'p' }), channelName: 'x', botCanPostIn: () => member, now } as any);
       return c.calls.at(-1)[1];
     };
-    ok('route line: /aside draft', (await model(true)).content.endsWith('*Post will send this in #the-big-4.*'));
-    ok('route line: /aside draft through its own command', (await model(false)).content.endsWith('*Post will send this in #the-big-4.*'));
+    ok('route line: /aside draft', (await model(true)).content.endsWith('**Proposed for #the-big-4:**\n*Post will send this in #the-big-4.*\n>>> p'));
+    ok('route line: /aside draft through its own command', (await model(false)).content.endsWith('**Proposed for #the-big-4:**\n*Post will send this in #the-big-4.*\n>>> p'));
     const revise = async () => {
       const calls: any[] = [];
       await handleAsideModal({
@@ -892,7 +910,7 @@ async function run() {
     };
     m.putDraft('draft-1', 'c1', 'p');
     const none = await revise();
-    ok('route line: a revision with no public route shows the hint and no Post', none.content.endsWith(`*${NO_PUBLIC_ROUTE_HINT}*`) && none.components[0].components.length === 2);
+    ok('route line: a revision with no public route shows the hint and no Post', none.content.includes(`**Proposed for #the-big-4:**\n*${NO_PUBLIC_ROUTE_HINT}*\n>>> p2`) && none.components[0].components.length === 2);
   }
 
   // ── a revision made late in its right-click's life keeps its own 15 minutes ──
@@ -927,7 +945,7 @@ async function run() {
     dc.asideMemory.noteOrigin('c-news', { followUp: async (o: any) => { postedByOrigin.push(o); return { id: 'p1', flags: 0 }; }, startedAt: Date.now(), targetMessageId: 'm1', targetAuthorName: 'Mara' });
     await dc.answerAgentAside('ann', 'n', 'Big news.');
     const card = sentPrivate.at(-1);
-    ok('announcement: the card promises the right-click reply, not a bot send', card.content.endsWith(postDestinationLine('news', 'Mara')));
+    ok('announcement: the card promises the right-click reply, not a bot send', card.content.includes(`**Proposed for #news:**\n${postDestinationLine('news', 'Mara')}\n>>> Big news.`));
     const edits: any[] = [];
     dc.client.emit('interactionCreate', {
       customId: card.components[0].components[0].custom_id, user: { id: OWEN }, message: { content: card.content },

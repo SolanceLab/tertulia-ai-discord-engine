@@ -283,7 +283,7 @@ async function run() {
     const dd = { now, newId: () => 'own', sendDM: async () => true, log: () => {}, botCanPostIn: () => false };
     await deliverAgentAnswer(q, memory, 'mara', { note: 'n', proposal: 'For Mara.' }, dd);
     const card = mara.calls.filter((x) => x[0] === 'followUp').at(-1)![1];
-    ok('own right-click: the card names the message that was sent', card.content.endsWith("*Post will reply to Mara's message.*"));
+    ok('own right-click: the card names the message that was sent', card.content.includes("*Post will reply to Mara's message.*\n>>> "));
     ok('own right-click: the draft targets that message', memory.peekDraft('own')?.origin?.targetMessageId === M);
     const before = iris.calls.length;
     await memory.peekDraft('own')!.origin!.followUp({ content: 'For Mara.' });
@@ -298,7 +298,7 @@ async function run() {
     q.add({ ...q.answered('mara')!, id: 'mara-member', claimedAt: null });
     q.claim('mara-member');
     await deliverAgentAnswer(q, memory, 'mara-member', { note: 'n', proposal: 'Member post.' }, { ...dd, botCanPostIn: () => true, newId: () => 'member' });
-    ok('member channel: the card still names the message that was sent', mara.calls.at(-1)![1].content.endsWith("*Post will reply to Mara's message.*"));
+    ok('member channel: the card still names the message that was sent', mara.calls.at(-1)![1].content.includes("*Post will reply to Mara's message.*\n>>> "));
     const pressed = await press('member');
     ok('member channel: Post goes through the right-click, the bot sends nothing itself',
       pressed.sentByBot.length === 0 && mara.calls.at(-1)![1].content === 'Member post.' && iris.calls.length === before && pressed.card.includes("Posted as a reply to Mara's message"));

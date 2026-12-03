@@ -30,7 +30,7 @@ Set these as environment variables on the bot, for example in `engine/.env`.
 | `DASHBOARD_PASSWORD` | Turns the settings page on, and is its login password |
 | `DASHBOARD_SECRET` | Optional. Keeps settings-page logins valid across restarts |
 | `ASIDE_COMMAND_NAME` | Optional. Renames the private `/aside` command |
-| `FOLLOWUP_COMMAND_NAME` | Optional. Renames the `/followup` command |
+| `FOLLOWUP_COMMAND_NAME` | Only names the retired `/followup` command, so the bot can answer it and `--remove-followup` can find it. |
 | Plugin server address | Where your tools server answers, ending in `/mcp` |
 | Plugin key | The key your tools server expects, sent as a Bearer header |
 

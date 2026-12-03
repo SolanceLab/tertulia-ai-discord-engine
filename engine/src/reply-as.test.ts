@@ -264,7 +264,7 @@ async function run() {
     ok('a member without a nickname falls back to the global name', displayNameOf(msg, { nick: null }) === 'pip');
     ok('a cached member display name still wins', displayNameOf({ ...msg, member: { displayName: 'Cached Nick' } }, { nick: 'Other' }) === 'Cached Nick');
   }
-  // /followup continues a Reply as (the aside history is shared)
+  // /aside continues a Reply as (the aside history is shared)
   {
     const hist = new AsideMemory(() => clock);
     const mem = new ReplyMemory(() => clock);
@@ -274,14 +274,14 @@ async function run() {
     const turns = hist.turns(C);
     ok('history: the draft is recorded with the author name and the draft as the bot turn',
       turns.length === 1 && turns[0].question.includes('Mara') && turns[0].note === 'Yes, I will be there.' && !turns[0].posted);
-    ok("history: the other person's words never enter the owner's slot (guest text stays out of /followup)",
+    ok("history: the other person's words never enter the owner's slot (guest text stays out of later asks)",
       !turns[0].question.includes('are you coming tonight?'));
     ok('history: other channels are unaffected', hist.turns('700000000000000099').length === 0);
     ok('history: entries hold text only (no functions, no tokens)', JSON.stringify(turns[0]) === JSON.stringify({ ...turns[0] }) && Object.values(turns[0]).every((v) => typeof v !== 'function'));
     await handleReplyButton(button(`${REPLY_POST_PREFIX}d1`).it, bdeps(mem));
     ok('history: Post marks the entry posted', hist.turns(C)[0].posted === true);
 
-    // /followup to the model path (aside) sees it
+    // /aside to the model path sees it
     const seen: any[] = [];
     const fc: any = { commandName: 'bram', user: { id: OWEN }, channelId: C, guildId: G, options: { getString: (n: string) => (n === 'message' ? 'and add a thanks' : null) },
       reply: async () => {}, deferReply: async () => {}, editReply: async () => {}, followUp: async () => ({}) };
@@ -290,17 +290,17 @@ async function run() {
       aside: async (_n: string, _w: unknown[], _q: string, history: any[]) => { seen.push(history); return { note: 'ok', proposal: null }; },
       newId: () => 'x', log: () => {},
     } as any);
-    ok('followup (model): history carries the Reply as draft', seen[0]?.length === 1 && seen[0][0].note === 'Yes, I will be there.');
+    ok('aside (model): history carries the Reply as draft', seen[0]?.length === 1 && seen[0][0].note === 'Yes, I will be there.');
 
-    // /followup to the Agent window queue has non-empty history
+    // /aside to: agent queues the ask with non-empty history
     const q = new AgentAsideQueue(() => clock);
-    const fc2: any = { ...fc, commandName: 'followup' };
+    const fc2: any = { ...fc, options: { getString: (n: string) => (n === 'message' ? 'and add a thanks' : n === 'to' ? 'agent' : null) } };
     await handleAsideCommand(fc2, {
-      commandName: 'bram', followupName: 'followup', ownerUserId: OWEN, memory: hist, readChannel: async () => ({ channelName: 'room', window: [] }),
+      commandName: 'bram', ownerUserId: OWEN, memory: hist, readChannel: async () => ({ channelName: 'room', window: [] }),
       aside: async () => ({ note: 'x', proposal: null }), newId: () => 'q1', log: () => {}, agentQueue: q, now: () => clock,
     } as any);
     const item = q.pending()[0];
-    ok('followup (agent window): queue item history is non-empty and holds the draft', Boolean(item) && item.history.length >= 1 && item.history[0].note === 'Yes, I will be there.');
+    ok('aside (agent window): queue item history is non-empty and holds the draft', Boolean(item) && item.history.length >= 1 && item.history[0].note === 'Yes, I will be there.');
   }
   {
     const hist = new AsideMemory(() => clock);

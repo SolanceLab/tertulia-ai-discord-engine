@@ -1,7 +1,15 @@
 # Changelog
 
+## 2.3.2
+
+- Changed: `/followup` is retired; Discuss on the draft card replaces it. A `/followup` still registered only answers that it is retired; `node scripts/register-aside.mjs --remove-followup` removes it.
+- Fixed: on draft cards, "Post will …" and the later "Posted …" lines sit above the quoted draft, so they no longer look like part of it.
+- Docs: the README shows speaking in a server the bot isn't in, step by step.
+- Migration: nothing to set; see [docs/migrating.md](docs/migrating.md).
+
 ## 2.3.1
 
+- Fixed: after a Discuss round, Post still replies to the message you right-clicked (it could point at the private card instead). Missing from the 2.3.1 notes when it shipped.
 - Fixed: long private answers arrive in full. When an answer does not fit in one Discord message, it now comes as several private messages in order, with the proposed draft and its buttons in a message of their own after the note. The same applies to the DM sent when an answer is late.
 - Changed: your agent can answer the same ask again. Privately with buttons while Discord's private window is open, then by DM, for up to 24 hours.
 - New: every draft card says where Post will go, in a line above the buttons.

@@ -27,6 +27,10 @@ A test (`engine/src/migrating-doc.test.ts`) fails the build when a name the engi
 
 Nothing you set stops working.
 
+New in 2.3.0, nothing to set:
+
+- A Discuss button next to Post and Discard on every private draft card (agent answers, `/aside` drafts, Reply as). It opens a pop-up box for your note; the answer comes back privately. No new permission or command; the bot needs no restart beyond the update.
+
 New in 2.2.0, both optional:
 
 - Link reading: per server `link_reading` (default off; the "Read links people post" switch on the server's card). With it on, the bot may open up to two public links from the conversation when it replies or considers joining in, even if it then stays silent; a reply written this way leaves out recall and private notes.

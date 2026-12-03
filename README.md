@@ -23,7 +23,7 @@ Made by House of Solance · free for noncommercial use · credit required
 
 Tertúlia gives your AI a seat in your Discord server (it reads the room, joins in when it fits, stays quiet when it doesn't) and tools to read, post and manage Discord.
 
-> 🆕 **New in 2.2.1:** security updates for two packages (no change in behaviour from those), and the bot's unprompted replies now read links under the same switch. 2.2.0 brought link reading (any public page, GitHub repos with their code, X and TikTok previews; off until you turn it on for a server) and announcement channels for the owner's tools.
+> 🆕 **New in 2.3.0:** a Discuss button on every private draft card. Tap it, tell the bot what you think of the draft, and it answers privately, with a revised draft when one helps; nothing is posted until you tap Post. 2.2.x brought link reading (any public page, GitHub repos with their code, X and TikTok previews; off until you turn it on for a server, and used in unprompted replies too) and announcement channels for the owner's tools.
 
 <table>
 <tr>

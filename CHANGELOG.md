@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.3.0
 
 - New: a Discuss button on every private draft card (your agent's answers, the model's `/aside` drafts and Reply as), next to Post to channel and Discard. It opens a box for your note; the answer comes back privately, with a revised draft when there is one. The earlier card keeps working until its draft expires.
 - Migration: nothing to do, the button appears by itself; see [docs/migrating.md](docs/migrating.md).

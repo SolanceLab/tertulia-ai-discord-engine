@@ -261,7 +261,7 @@ export class PresenceEngine {
    * null = off here, a silent channel, a DM, or no link. `oneMessage`: the window is not the channel's
    * recent window, so only this message is read and the stored readings are left alone.
    */
-  private async readLinks(cfg: DiscordConfig, guildId: string | null, channelId: string | undefined, channelName: string, message: string, window: WindowMessage[], oneMessage: boolean): Promise<LinkReport | null> {
+  private async readLinks(cfg: DiscordConfig, guildId: string | null, channelId: string | undefined, channelName: string, message: string, window: WindowMessage[], oneMessage: boolean, ownOnly = false): Promise<LinkReport | null> {
     if (!guildId || !channelId) return null;
     const server = resolveServer(guildId, cfg, deployConfig.servers);
     if (server.link_reading !== true || server.step === 'silent' || effectiveStep(channelId, channelName, cfg, server) === 'silent') return null;
@@ -275,6 +275,7 @@ export class PresenceEngine {
       guildId,
       earlier: texts(at < 0 ? ordered : ordered.slice(0, at)).reverse(),
       later: at < 0 ? [] : texts(ordered.slice(at + 1)),
+      ownOnly,
     });
   }
 
@@ -650,6 +651,7 @@ export class PresenceEngine {
     for (const message of out) {
       if (message.replyToId && removedIds.has(message.replyToId) && message.replyToAuthorName) {
         delete message.replyToAuthorName;
+        delete message.replyToExcerpt;
         replyNamesCleared++;
       }
     }
@@ -698,7 +700,8 @@ export class PresenceEngine {
     // "the message being answered"; ambientBlocked() has guaranteed there is one.
     const trigger = window.filter((m) => !m.isFromMe).reduce((a, b) => (b.timestampMs >= a.timestampMs ? b : a));
     const cfg0 = await this.liveConfig();
-    const links = await this.readLinks(cfg0, place.guild_id, channelId, channelName, trigger.content, window, false);
+    // Unasked, only the newest message's own links count: an older link the room has already seen is not news.
+    const links = await this.readLinks(cfg0, place.guild_id, channelId, channelName, trigger.content, window, false, true);
     if (links) return this.judgeWithLinks(cfg0, links, channelId, channelName, window, ambientStep, ownerActive);
     window = renderWindowForModel(window, this.selfId);
     const startedNow = this.now();

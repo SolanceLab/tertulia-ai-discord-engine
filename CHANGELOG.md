@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.3.3
+
+- Changed: when nobody asked, the bot reads only the newest message's own links, so it no longer brings up an older link the room has already seen.
+- Changed: the note under a link reply lists only links read for that reply. A reused reading gets one short line, and the "more link(s) not opened" count is gone.
+- Changed: the model no longer describes what was read, skipped or not opened, unless the question asks about it.
+- Fixed: when someone replies to a message and mentions the bot, the bot now sees which message they replied to (the start of it is quoted), instead of guessing among several messages by the same person.
+- Migration: nothing to set; see [docs/migrating.md](docs/migrating.md).
+
 ## 2.3.2
 
 - Changed: `/followup` is retired; Discuss on the draft card replaces it. A `/followup` still registered only answers that it is retired; `node scripts/register-aside.mjs --remove-followup` removes it.

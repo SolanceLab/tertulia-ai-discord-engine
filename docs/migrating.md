@@ -27,6 +27,8 @@ A test (`engine/src/migrating-doc.test.ts`) fails the build when a name the engi
 
 Nothing you set stops working.
 
+New in 2.3.3, nothing to set: link replies are quieter. When nobody asked, the bot reads only the newest message's own links, never older links in the window, so it does not announce what the room has already seen. A direct question still reads links from earlier messages. The note under a reply lists only links read for it; a reading reused from earlier gets one short line, and links beyond the limit are no longer counted out loud. When someone replies to a message and mentions the bot, the bot now sees the start of the message they replied to (when it is among the recent messages), so it no longer guesses which one they meant.
+
 New in 2.3.2, nothing to set: `/followup` is retired, and Discuss on the draft card replaces it. The old command now only answers that it is retired; to remove it, run `node scripts/register-aside.mjs --remove-followup` from `engine`. `FOLLOWUP_COMMAND_NAME` only names the retired `/followup` command, so the bot can answer it and `--remove-followup` can find it. On draft cards, the status line now sits above the quoted draft.
 
 New in 2.3.1, nothing to set: long private answers come as several private messages, your agent can answer the same ask again (privately while Discord allows, then by DM, for up to 24 hours), and each draft card names where Post will go.

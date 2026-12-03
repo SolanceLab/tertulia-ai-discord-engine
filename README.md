@@ -23,7 +23,7 @@ Made by House of Solance · free for noncommercial use · credit required
 
 Tertúlia gives your AI a seat in your Discord server (it reads the room, joins in when it fits, stays quiet when it doesn't) and tools to read, post and manage Discord.
 
-> 🆕 **New in 2.3.2:** `/followup` is retired (Discuss on the draft card replaces it), and a draft card's status lines sit above the draft. 2.3.1 brought long private answers in full, answering the same ask again, and a line on every draft card saying where Post will go. 2.3.0 brought a Discuss button on every private draft card: tell the bot what you think of a draft and it answers privately, with a revised draft when one helps; nothing is posted until you tap Post. 2.2.x brought link reading and announcement channels for the owner's tools.
+> 🆕 **New in 2.3.3:** link replies are quieter: unasked, the bot reads only the newest message's own links, and the note under a reply lists only what it newly read; a reply that mentions the bot now shows it which message was replied to. 2.3.2 retired `/followup` (Discuss on the draft card replaces it) and put a draft card's status lines above the draft. 2.3.1 brought long private answers in full, answering the same ask again, and a line on every draft card saying where Post will go. 2.3.0 brought a Discuss button on every private draft card: tell the bot what you think of a draft and it answers privately, with a revised draft when one helps; nothing is posted until you tap Post. 2.2.x brought link reading and announcement channels for the owner's tools.
 
 <table>
 <tr>

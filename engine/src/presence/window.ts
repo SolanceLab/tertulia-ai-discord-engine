@@ -35,6 +35,9 @@ export interface WindowMessage {
   // message is ALREADY in the same window — never by a REST fetch (rate budget).
   replyToId?: string;
   replyToAuthorName?: string;
+  // The start of the parent's text, set with replyToAuthorName (same rules), so the model can tell WHICH message
+  // a reply answers when one person wrote several.
+  replyToExcerpt?: string;
   // The Discord channel this message is in. Optional; lets the hideMessage after-bot fact use the channel-level bot-spoke record.
   channelId?: string;
   // True when Discord says the parent is the bot's own message, known even when the parent is outside the window. Optional; absent = unknown.
@@ -183,8 +186,9 @@ function formatTranscriptBody(message: WindowMessage): string {
   // a targeted answer as a fresh remark. The marker sits BEFORE the colon; the
   // image marker still sits after the content, exactly as before.
   const name = message.replyToAuthorName?.trim();
+  const excerpt = name ? message.replyToExcerpt?.trim() : undefined;
   const speaker = name
-    ? `${label} [↳ replying to ${name}]`
+    ? `${label} [↳ replying to ${name}${excerpt ? `: "${excerpt}"` : ''}]`
     : message.replyToId
       ? `${label} [↳ replying to an earlier message]`
       : label;
@@ -301,13 +305,24 @@ export function stripIgnoredMessages(window: WindowMessage[], ignored: string[],
  * MUST run AFTER `stripIgnoredMessages` at every call site — see that
  * function's doc comment for why the order is load-bearing.
  */
+const REPLY_EXCERPT_CHARS = 100;
+
 export function fillReplyAuthorNames(window: WindowMessage[]): void {
   const byId = new Map<string, WindowMessage>();
   for (const message of window) if (message.id) byId.set(message.id, message);
   for (const message of window) {
-    if (!message.replyToId || message.replyToAuthorName) continue;
+    // The quote is worked out afresh on every pass: one left from a fuller window must not outlive its parent.
+    delete message.replyToExcerpt;
+    if (!message.replyToId) continue;
     const parent = byId.get(message.replyToId);
-    if (parent) message.replyToAuthorName = transcriptSpeakerLabel(parent);
+    if (!parent) continue;
+    if (!message.replyToAuthorName) message.replyToAuthorName = transcriptSpeakerLabel(parent);
+    // A link reply's text comes from fetched web content: it is never quoted back in.
+    if (!(parent.isFromMe && isLinkReplyContent(parent.content))) {
+      // Inside the engine's own marker, so nothing in it may look like markup: brackets, quotes and tags are flattened.
+      const text = parent.content.replace(/\s+/g, ' ').replace(/[[\]"`]/g, "'").replace(/[<>]/g, ' ').trim();
+      if (text) message.replyToExcerpt = text.length > REPLY_EXCERPT_CHARS ? `${text.slice(0, REPLY_EXCERPT_CHARS - 1)}…` : text;
+    }
   }
 }
 

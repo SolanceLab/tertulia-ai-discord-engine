@@ -124,7 +124,7 @@ async function run() {
   {
     const t = setup();
     await t.judge([msg('1', LINK), msg('2', 'what do we think?')]);
-    ok('a link in an earlier message is read', t.fetched.length === 1 && t.seen.user.includes('FETCHED-WORDS'));
+    ok('unasked, a link in an earlier message is not read again', t.fetched.length === 0 && !t.seen.user.includes('FETCHED-WORDS'));
   }
   {
     const own = setup();

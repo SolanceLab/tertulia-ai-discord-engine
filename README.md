@@ -23,7 +23,7 @@ Made by House of Solance · free for noncommercial use · credit required
 
 Tertúlia gives your AI a seat in your Discord server (it reads the room, joins in when it fits, stays quiet when it doesn't) and tools to read, post and manage Discord.
 
-> 🆕 **New in 2.1.0:** wording keys for single phrases inside the presence prompts, set under `identity.text`, and a fix so a deployment's hooks file no longer overwrites the engine's own loader.
+> 🆕 **New in 2.2.0:** the bot can read links people post (any public page, GitHub repos with their code, X and TikTok previews), off until you turn it on for a server; and the owner's tools reach announcement channels.
 
 <table>
 <tr>
@@ -128,7 +128,7 @@ The full table, the config file (time zone, wording, plugs) and the settings pag
 
 ## Limits
 
-The sweep, where the companion looks over the channels and decides whether to join in, runs every 5 to 240 minutes (default 30). When the owner mentions the bot, it answers at once; other people's mentions wait for the next sweep. A server the bot has not been set up for starts Silent. All limits: [docs/limits.md](docs/limits.md).
+The sweep, where the companion looks over the channels and decides whether to join in, runs every 5 to 240 minutes (default 30). When the owner mentions the bot, it answers at once; other people's mentions wait for the next sweep. A server the bot has not been set up for starts Silent. Link reading is off on every server until you tick **Read links people post** on its card: when the bot replies, it opens up to two public links from the conversation, never logs in or runs anything, and says what it read. All limits: [docs/limits.md](docs/limits.md).
 
 ## How it works
 

@@ -25,7 +25,14 @@ A test (`engine/src/migrating-doc.test.ts`) fails the build when a name the engi
 
 ## Moving on to the next minor release (no breaking change)
 
-Nothing you set stops working. Two things are new, both optional:
+Nothing you set stops working.
+
+New in 2.2.0, both optional:
+
+- Link reading: per server `link_reading` (default off; the "Read links people post" switch on the server's card). With it on, a reply may open up to two public links from the conversation; the reply then leaves out recall and private notes.
+- The owner's tools (`discord_send_message`, `discord_read_messages`, search, attachments, send file) reach announcement channels. The bot by itself still never speaks in them.
+
+New in 2.1.0, both optional:
 
 - Five wording keys under `identity.text` (`presence.balanced_label`, `presence.friend_phrase`, `respond.host_phrase`, `respond.narration_walls`, `draft.private_register`; defaults in the README) let you put your own words into the presence prompts. The one default that changed: the BALANCED step now says "a friend of the server" where it said "a friend of the deployment".
 - The build writes your layer's hooks file to `dist/deployment-hooks.js`. Before, it wrote `dist/hooks.js`, which is also where the engine's own hooks loader is built, so a deployment with a hooks file replaced the loader and the engine failed to load. `TERTULIA_HOOKS_PATH` still wins. Nothing to do: rebuild.

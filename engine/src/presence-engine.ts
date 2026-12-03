@@ -50,7 +50,7 @@ import type {
   ModelChainExhaustedEvent,
   ModelRequestContext,
 } from './model-chain-alert.js';
-import { type LinkReport, withLinkNote, buildLinkBlock, LINK_SYSTEM_RULE, LinkReader } from './link-reader.js';
+import { type LinkReport, withLinkNote, buildLinkBlock, LINK_CONTENT_RULE, LINK_SYSTEM_RULE, LinkReader } from './link-reader.js';
 import { resolveServer } from './presence/servers.js';
 import { effectiveStep } from './presence/posture.js';
 import { deployConfig } from './config/deployment-config.js';
@@ -854,9 +854,10 @@ ${judgeContract(!!stickerSection)}`;
     const shown = renderWindowForModel(window, this.selfId);
     const now = this.now();
     const tz = cfg.timezone;
-    const system = `${LINK_SYSTEM_RULE}
+    const system = `You are looking at a Discord channel. Nobody asked you anything: decide whether to speak at all. The recent messages show what is going on; never copy a transcript line or its speaker label.
+${LINK_CONTENT_RULE}
 
-This is an unprompted look at the channel: nobody asked you anything, so decide whether to speak rather than answering by default. Silence is your resting state; speak only on a real opening. If the conversation is heavy (someone hurting, grieving, venting), give one warm line or silence. Keep it a line or two. Never copy speaker labels, usernames or numbers into your message.
+Silence is your resting state. Speak only when the conversation gives a real opening, never just because a link was posted; then use what the content says, briefly. If the conversation is heavy (someone hurting, grieving, venting), give one warm line or silence. Keep it a line or two. Never copy speaker labels, usernames or numbers into your message.
 ${LINK_STEP_NOTES[step]}
 
 Channel: #${channelName}

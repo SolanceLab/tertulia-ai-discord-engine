@@ -9,7 +9,7 @@ import './test-env.js';
 import { Readable } from 'node:stream';
 import { MessageFlags, ChannelType } from 'discord.js';
 import type { Transport, RawResponse, Resolver } from './link-fetch.js';
-import { LINK_SYSTEM_RULE, LinkReader } from './link-reader.js';
+import { LINK_CONTENT_RULE, LinkReader } from './link-reader.js';
 import { PresenceEngine } from './presence-engine.js';
 import type { WindowMessage } from './presence-engine.js';
 import { DEFAULTS } from './presence-config.js';
@@ -110,7 +110,7 @@ async function run() {
     const out = await t.judge(linked);
     const all = t.seen.system + t.seen.user;
     ok('fetched once', t.fetched.length === 1);
-    ok('the link rule leads the system prompt, with the JSON contract', t.seen.system.startsWith(LINK_SYSTEM_RULE) && t.seen.system.includes('Reply with ONLY a JSON object'));
+    ok('the link rule leads the system prompt, with the JSON contract', t.seen.system.includes(LINK_CONTENT_RULE) && !t.seen.system.includes('Answer the message you are asked to answer') && t.seen.system.includes('Reply with ONLY a JSON object'));
     ok('fetched text is only in the marked block of the user turn', !t.seen.system.includes('FETCHED-WORDS') && t.seen.user.includes('UNTRUSTED WEB CONTENT') && t.seen.user.includes('FETCHED-WORDS') && t.seen.user.includes('look at this'));
     ok('no persona, notes, guidance or stickers', !/PERSONA|PRIVATE-|EXTRA-GUIDANCE|STICKER-wave/.test(all) && t.seen.persona === 0);
     ok('no prepare, recall or identity', t.seen.prepared === 0 && t.seen.recall === undefined && t.seen.identity === false);
@@ -119,7 +119,7 @@ async function run() {
 
     await t.judge(linked);
     ok('a second sweep fetches nothing', t.fetched.length === 1);
-    ok('and reuses the reading under the same rules', t.seen.user.includes('Read earlier at') && t.seen.system.startsWith(LINK_SYSTEM_RULE) && t.seen.identity === false);
+    ok('and reuses the reading under the same rules', t.seen.user.includes('Read earlier at') && t.seen.system.includes(LINK_CONTENT_RULE) && !t.seen.system.includes('Answer the message you are asked to answer') && t.seen.identity === false);
   }
   {
     const t = setup();

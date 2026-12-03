@@ -2385,6 +2385,8 @@ export class DiscordClient extends EventEmitter {
         ChannelType.PrivateThread,
         ChannelType.AnnouncementThread,
       ];
+      // Announcement channels take owner-directed sends only (the owner's tools); the bot never speaks there by itself.
+      if (sendOptions?.ownerDirected) allowedTypes.push(ChannelType.GuildAnnouncement);
 
       if (allowedTypes.includes(channel.type)) {
         const textChannel = channel as TextChannel | DMChannel | ThreadChannel;
@@ -2564,7 +2566,7 @@ export class DiscordClient extends EventEmitter {
     // can count what it removed (hidden-context.ts), and for the owner's tool reads.
     // The default filter is for internal callers; the owner's tools read everything
     // (owner decision 14 Nov).
-    opts: { keepBlocked?: boolean } = {},
+    opts: { keepBlocked?: boolean; ownerTool?: boolean } = {},
   ): Promise<Message[]> {
     try {
       const channel = await this.client.channels.fetch(channelId);
@@ -2581,6 +2583,8 @@ export class DiscordClient extends EventEmitter {
         ChannelType.PrivateThread,
         ChannelType.AnnouncementThread,
       ];
+      // Announcement channels are read only for the owner's tools, never for the bot's own context.
+      if (opts.ownerTool) allowedTypes.push(ChannelType.GuildAnnouncement);
 
       if (allowedTypes.includes(channel.type)) {
         const textChannel = channel as TextChannel | DMChannel | ThreadChannel;
@@ -2781,6 +2785,7 @@ export class DiscordClient extends EventEmitter {
 
       const allowedTypes = [
         ChannelType.GuildText,
+        ChannelType.GuildAnnouncement, // owner-only method (owner HTTP API and MCP tools call it), so announcement channels open here
         ChannelType.DM,
         ChannelType.PublicThread,
         ChannelType.PrivateThread,
@@ -3368,6 +3373,7 @@ export class DiscordClient extends EventEmitter {
       // Allow text channels, DMs, and all thread types
       const allowedTypes = [
         ChannelType.GuildText,
+        ChannelType.GuildAnnouncement, // owner-only method (owner HTTP API and MCP tools call it), so announcement channels open here
         ChannelType.DM,
         ChannelType.PublicThread,
         ChannelType.PrivateThread,

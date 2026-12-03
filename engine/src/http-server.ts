@@ -178,7 +178,7 @@ export function createHttpServer(
         return;
       }
 
-      const messages = await discordClient.getRecentMessages(channel_id, Math.min(limit, 50), { keepBlocked: true });
+      const messages = await discordClient.getRecentMessages(channel_id, Math.min(limit, 50), { keepBlocked: true, ownerTool: true });
 
       const formatted = await mapMessagesForApi(discordClient, messages);
 

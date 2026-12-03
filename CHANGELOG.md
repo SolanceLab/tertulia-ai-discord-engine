@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: the owner's tools can post to, read, search and fetch attachments from announcement channels (before, a send failed with "Failed to send message" and a read came back empty). The bot by itself still never speaks in or reads announcement channels for its own context.
+
 ## 2.1.0
 
 - New: wording keys for single phrases inside the presence prompts, set under `identity.text` like `judge.intro`: `presence.balanced_label`, `presence.friend_phrase`, `respond.host_phrase`, `respond.narration_walls`, `draft.private_register` (the last one is used in the private aside's two drafting prompts and in reply-as-the-bot). Defaults are neutral; see the README table.

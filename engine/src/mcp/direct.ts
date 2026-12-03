@@ -49,7 +49,7 @@ export async function handleDirectToolCall(name: string, args: Record<string, un
       const channelId = args?.channel_id as string;
       const limit = Math.min((args?.limit as number) ?? 20, 50);
 
-      const messages = await discordClient.getRecentMessages(channelId, limit, { keepBlocked: true });
+      const messages = await discordClient.getRecentMessages(channelId, limit, { keepBlocked: true, ownerTool: true });
 
       if (messages.length === 0) {
         return {

@@ -26,11 +26,12 @@ export function mainStepOf(config) {
 export const SERVER_MEMORY_VALUES = ['off', 'mentions_only', 'this_server', 'all']
 export const AWAY_RULES = ['channel', 'owner_dm', 'off']
 
-/** A server nobody has set up: silent, quiet hours on, focus mode off, away off. step null = same as the main dial. */
+/** A server nobody has set up: silent, link reading off, quiet hours on, focus mode off, away off. step null = same as the main dial. */
 export const SERVER_DEFAULTS = {
   step: 'silent',
   context_log: null,
   stickers: null,
+  link_reading: false,
   rules: { quiet_hours: true, focus: false, away: 'off', copy_to_owner: false },
 }
 
@@ -72,6 +73,7 @@ export function effectiveServer(defaults, live) {
     step: fromLive !== undefined ? fromLive : base,
     context_log: normMemory(l.context_log !== undefined ? l.context_log : d.context_log),
     stickers: l.stickers !== undefined ? l.stickers : (d.stickers !== undefined ? d.stickers : null),
+    link_reading: (l.link_reading !== undefined ? l.link_reading : d.link_reading) === true,
     rules: { ...d.rules, ...(l.rules || {}) },
   }
 }
@@ -82,6 +84,7 @@ export function diffServer(before, after) {
   if (after.step !== before.step) patch.step = after.step
   if (after.context_log !== before.context_log) patch.context_log = after.context_log
   if (after.stickers !== before.stickers) patch.stickers = after.stickers
+  if (after.link_reading !== before.link_reading) patch.link_reading = after.link_reading
   const rules = {}
   for (const k of ['quiet_hours', 'focus', 'away', 'copy_to_owner']) if (after.rules[k] !== before.rules[k]) rules[k] = after.rules[k]
   if (Object.keys(rules).length) patch.rules = rules

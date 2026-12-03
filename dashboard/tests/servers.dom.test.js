@@ -185,6 +185,21 @@ describe('Servers section', () => {
     expect(adapter.setDiscordConfig).toHaveBeenCalledWith({ servers: { [B]: { stickers: true } } })
   })
 
+  it('link reading: off by default, one tick turns it on for this server only', async () => {
+    const adapter = adapterWithServers(); setHost({ adapter })
+    const { el } = await mount(DiscordSettings)
+    const c = card(el, 'Beta')
+    await click(c, 'Details')
+    expect(c.textContent).toContain('It never logs in or runs anything. Off until you turn it on.')
+    const box = [...c.querySelectorAll('input[type=checkbox]')].find((b) => b.parentElement.textContent.includes('Read links people post'))
+    expect(box.checked).toBe(false)
+    await act(async () => { box.click() })
+    await click(c, 'Save server')
+    expect(adapter.setDiscordConfig).toHaveBeenCalledWith({ servers: { [B]: { link_reading: true } } })
+    expect(effectiveServer(undefined, { link_reading: true }).link_reading).toBe(true)
+    expect(effectiveServer(undefined, { link_reading: 'yes' }).link_reading).toBe(false)
+  })
+
   it('stickers: a server the host seeds with stickers off shows Off, and clearing sends null', async () => {
     const adapter = adapterWithServers(); setHost({ adapter })
     expect(effectiveServer({ stickers: false }, null).stickers).toBe(false)
@@ -392,9 +407,9 @@ describe('Focus mode section', () => {
 
 describe('servers helpers', () => {
   it('effectiveServer lays saved choices over defaults, field by field', () => {
-    expect(effectiveServer(undefined, null)).toEqual({ step: 'silent', context_log: null, stickers: null, rules: { quiet_hours: true, focus: false, away: 'off', copy_to_owner: false } })
+    expect(effectiveServer(undefined, null)).toEqual({ step: 'silent', context_log: null, stickers: null, link_reading: false, rules: { quiet_hours: true, focus: false, away: 'off', copy_to_owner: false } })
     const e = effectiveServer({ step: 'reply_only', rules: { away: 'owner_dm' } }, { rules: { focus: true }, context_log: 'this_server', step: null })
-    expect(e).toEqual({ step: null, context_log: 'this_server', stickers: null, rules: { quiet_hours: true, focus: true, away: 'owner_dm', copy_to_owner: false } })
+    expect(e).toEqual({ step: null, context_log: 'this_server', stickers: null, link_reading: false, rules: { quiet_hours: true, focus: true, away: 'owner_dm', copy_to_owner: false } })
   })
   it('effectiveServer keeps an explicit silent seed against a legacy live home dial, like the bot', () => {
     expect(effectiveServer({ step: 'silent' }, { mode: 'home', presence_level: 4 }).step).toBe('silent')

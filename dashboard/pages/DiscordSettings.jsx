@@ -1876,6 +1876,14 @@ function ServerCard({ server, config, onUpdated }) {
           </div>
 
           <div>
+            <label className="flex items-center gap-2 cursor-pointer min-h-[44px]">
+              <input type="checkbox" checked={!!form.link_reading} onChange={e => setForm({ ...form, link_reading: e.target.checked })} className="w-4 h-4" />
+              <span className="text-sm font-[Söhne,sans-serif] text-[color:var(--page)]">{labels.server_link_reading_label}</span>
+            </label>
+            <p className="text-xs text-[color:var(--page-faint)] font-[Cormorant_Garamond,serif] italic -mt-1.5 pl-6">{labels.server_link_reading_description}</p>
+          </div>
+
+          <div>
             <p className={labelClasses + ' mb-2'}>{labels.server_rules_title}</p>
             <label className="flex items-center gap-2 cursor-pointer min-h-[44px]">
               <input type="checkbox" checked={!!form.rules.quiet_hours} onChange={e => setRule('quiet_hours', e.target.checked)} className="w-4 h-4" />

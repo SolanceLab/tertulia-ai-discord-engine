@@ -70,6 +70,8 @@ export const DEFAULT_LABELS = {
   server_stickers_default: 'Same as the stickers switch above',
   server_stickers_on: 'On',
   server_stickers_off: 'Off',
+  server_link_reading_label: 'Read links people post',
+  server_link_reading_description: 'When the bot replies, it opens public links in the conversation (pages, GitHub repos and their code, X and TikTok previews) and says what it read. It never logs in or runs anything. Off until you turn it on.',
   server_rules_title: 'Rules here',
   server_rule_quiet_hours: 'Quiet hours nudge for you in this server',
   server_rule_focus: 'Catch your first message while the focus flag is up',

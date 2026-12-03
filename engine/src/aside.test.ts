@@ -2,7 +2,7 @@
 /** Run: npx tsx src/aside.test.ts */
 import './test-env.js';
 import { DiscordClient } from './discord-client.js';
-import { ASIDE_POST_PREFIX, asideCommand, withStatus, AgentAsideQueue, InteractionChannelNames, followupCommand, isSendDeniedError, linkMentions, isNoAccessError, renderAgentTranscript, cleanChannelName, sendOrNoAccess, botSeesChannel, channelNameMarkdown, cleanForAgentWindow, NO_PUBLIC_ROUTE_HINT, AsideMemory, renderAside, ASIDE_DRAFT_TTL_MS, ASIDE_DISCARD_PREFIX, AGENT_REPLY_WINDOW_MS, deliverAgentAnswer, dmIsBotsOwn, interactionChannelName, handleAsideButton, handleAsideCommand, massPingReason } from './aside.js';
+import { ASIDE_DISCUSS_PREFIX, ASIDE_POST_PREFIX, asideCommand, withStatus, ASIDE_TALK_PREFIX, ASIDE_AGENT_TALK_PREFIX, AgentAsideQueue, InteractionChannelNames, followupCommand, isSendDeniedError, linkMentions, isNoAccessError, renderAgentTranscript, DISCUSS_EXPIRED, cleanChannelName, sendOrNoAccess, botSeesChannel, channelNameMarkdown, cleanForAgentWindow, NO_PUBLIC_ROUTE_HINT, AsideMemory, renderAside, ASIDE_DRAFT_TTL_MS, ASIDE_DISCARD_PREFIX, AGENT_REPLY_WINDOW_MS, deliverAgentAnswer, handleAsideModal, dmIsBotsOwn, interactionChannelName, handleAsideButton, handleAsideCommand, massPingReason } from './aside.js';
 import { parseAside } from './presence-engine.js';
 
 let pass = 0, fail = 0;
@@ -80,7 +80,7 @@ async function run() {
     ok('answer is deferred privately first', c.calls[0][0] === 'defer' && c.calls[0][1].flags === 64);
     const edit = c.calls.find((x) => x[0] === 'edit')[1];
     ok('private answer carries the note and the proposal', edit.content.includes('She is teasing you.') && edit.content.includes('**Proposed for #the-big-4:**') && edit.content.includes('Morning, Mara. Coffee first.'));
-    ok('a proposal comes with Post and Discard buttons', edit.components[0].components.map((b: any) => b.custom_id).join(',') === `${ASIDE_POST_PREFIX}draft-1,${ASIDE_DISCARD_PREFIX}draft-1`);
+    ok('a proposal comes with Post, Discard and Discuss buttons', edit.components[0].components.map((b: any) => b.custom_id).join(',') === `${ASIDE_POST_PREFIX}draft-1,${ASIDE_DISCARD_PREFIX}draft-1,${ASIDE_DISCUSS_PREFIX}draft-1`);
     ok('the question reaches the model with the channel name', seen[0].question === 'should I answer Mara?' && seen[0].channelName === 'the-big-4');
     // back-and-forth memory
     const c2 = command({ message: 'make it shorter' });
@@ -665,6 +665,104 @@ async function run() {
     dc.client.emit('raw', { t: 'INTERACTION_CREATE', d: { id: 'i77', channel: { id: '700000000000000002', name: 'lobby', type: 0 } } });
     dc.client.emit('raw', { t: 'MESSAGE_CREATE', d: { id: 'm1', channel: { name: 'x' } } });
     ok('chname: the client keeps names from interaction packets only', dc.interactionChannelNames.get('i77') === 'lobby' && dc.interactionChannelNames.get('m1') === undefined);
+  }
+
+  // ── Discuss ──
+  const modal = (customId: string, note: string, user = OWEN) => {
+    const calls: any[] = [];
+    const it = {
+      customId, user: { id: user }, createdTimestamp: clock,
+      fields: { getTextInputValue: () => note },
+      reply: async (o: any) => { calls.push(['reply', o]); },
+      deferReply: async (o: any) => { calls.push(['defer', o]); },
+      editReply: async (o: any) => { calls.push(['edit', o]); },
+      followUp: async (o: any) => { calls.push(['followUp', o]); return {}; },
+    };
+    return { it, calls };
+  };
+  const opener = (customId: string, user = OWEN) => {
+    const b = button(customId, user);
+    (b.it as any).showModal = async (m: any) => { b.calls.push(['modal', m]); };
+    return b;
+  };
+  const ids = (card: any) => card.components[0].components.map((x: any) => x.custom_id).join();
+  const threeFor = (id: string) => `${ASIDE_POST_PREFIX}${id},${ASIDE_DISCARD_PREFIX}${id},${ASIDE_DISCUSS_PREFIX}${id}`;
+  {
+    // the model's draft
+    const m = new AsideMemory(now);
+    const seen: any[] = [];
+    const c = command();
+    await handleAsideCommand(c.it, deps(m, { note: 'n', proposal: 'First draft.' }, seen));
+    const b = opener(`${ASIDE_DISCUSS_PREFIX}draft-1`);
+    await handleAsideButton(b.it, bdeps(m));
+    const shown = b.calls[0]?.[1];
+    ok('discuss: the button opens the modal as its first and only response', b.calls.length === 1 && b.calls[0][0] === 'modal' && shown.custom_id === `${ASIDE_TALK_PREFIX}draft-1`);
+    ok('discuss: one paragraph box, up to 2000', shown.components[0].components[0].style === 2 && shown.components[0].components[0].max_length === 2000 && shown.components[0].components[0].label === 'What would you like to discuss?');
+    const other = opener(`${ASIDE_DISCUSS_PREFIX}draft-1`, '123');
+    await handleAsideButton(other.it, bdeps(m));
+    ok('discuss: nobody else gets the modal', other.calls.length === 1 && other.calls[0][1].content === 'Not available.');
+    const stranger = modal(shown.custom_id, 'hi', '123');
+    await handleAsideModal(stranger.it, deps(m, { note: 'x', proposal: null }));
+    ok('discuss: nobody else can submit', stranger.calls.length === 1 && stranger.calls[0][1].content === 'Not available.');
+    const s = modal(shown.custom_id, 'why so formal?');
+    await handleAsideModal(s.it, { ...deps(m, { note: 'Fair.', proposal: 'Second draft.' }, seen), newId: () => 'draft-2' });
+    const card = s.calls.at(-1)[1];
+    ok('discuss: the model gets the note and the history with the draft', seen[1].question === 'why so formal?' && seen[1].history.at(-1).proposal === 'First draft.');
+    ok('discuss: a new private card with three buttons', s.calls[0][0] === 'defer' && s.calls[0][1].flags === 64 && card.content.includes('Second draft.') && ids(card) === threeFor('draft-2'));
+    ok('discuss: the old draft is still there, and the new one keeps its public route', m.peekDraft('draft-1')?.text === 'First draft.' && m.peekDraft('draft-2')?.origin === m.peekDraft('draft-1')?.origin);
+    const gone = modal(`${ASIDE_TALK_PREFIX}nothing`, 'hello');
+    await handleAsideModal(gone.it, deps(m, { note: 'x', proposal: null }));
+    ok('discuss: a missing draft says so privately', gone.calls.length === 1 && gone.calls[0][1].content === DISCUSS_EXPIRED && gone.calls[0][1].flags === 64);
+  }
+  {
+    // the agent's draft
+    const m = new AsideMemory(now);
+    const q = new AgentAsideQueue(now);
+    const c = command({ to: 'agent', message: 'draft something' });
+    await handleAsideCommand(c.it, { ...deps(m, { note: 'x', proposal: null }), agentQueue: q, now, newId: () => 'ag-1' });
+    q.claim('ag-1');
+    await deliverAgentAnswer(q, m, 'ag-1', { note: 'n', proposal: 'Agent draft.' }, { now, newId: () => 'ad-1', sendDM: async () => true, log: () => {} });
+    const b = opener(`${ASIDE_DISCUSS_PREFIX}ad-1`);
+    await handleAsideButton(b.it, bdeps(m));
+    ok('discuss: an agent draft opens the agent modal', b.calls[0][1].custom_id === `${ASIDE_AGENT_TALK_PREFIX}ad-1`);
+    clock += 10 * 60_000;
+    const s = modal(`${ASIDE_AGENT_TALK_PREFIX}ad-1`, 'softer, please');
+    await handleAsideModal(s.it, { ...deps(m, { note: 'x', proposal: null }), agentQueue: q, now, newId: () => 'ag-2' });
+    const item = q.pending()[0];
+    ok('discuss: queued as a follow-up with the note as the question and the draft in the history', item.follow_up === true && item.question === 'softer, please' && item.history.at(-1)?.proposal === 'Agent draft.' && item.channel_id === 'c1');
+    q.claim('ag-2');
+    clock += 6 * 60_000;
+    await deliverAgentAnswer(q, m, 'ag-2', { note: 'Softer.', proposal: 'Softer draft.' }, { now, newId: () => 'ad-2', sendDM: async () => true, log: () => {} });
+    const card = s.calls.find((x) => x[0] === 'followUp')?.[1];
+    ok('discuss: the answer is a private follow-up on the modal, with three buttons', card.flags === 64 && ids(card) === threeFor('ad-2') && c.calls.filter((x) => x[0] === 'followUp').length === 1);
+    const kept = m.peekDraft('ad-2');
+    await kept!.origin!.followUp({ content: 'x' });
+    ok('discuss: the public route stays the original command, never the modal', c.calls.at(-1)[1].content === 'x' && s.calls.filter((x) => x[0] === 'followUp').length === 1);
+    ok('discuss: a revised draft is usable although the original command is over', kept?.text === 'Softer draft.');
+    // where the bot is not a member, a slash-command origin is no route
+    const s2 = modal(`${ASIDE_AGENT_TALK_PREFIX}ad-2`, 'again');
+    await handleAsideModal(s2.it, { ...deps(m, { note: 'x', proposal: null }), agentQueue: q, now, newId: () => 'ag-3' });
+    q.claim('ag-3');
+    await deliverAgentAnswer(q, m, 'ag-3', { note: 'n', proposal: 'Third.' }, { now, newId: () => 'ad-3', sendDM: async () => true, log: () => {}, botCanPostIn: () => false });
+    const last = s2.calls.at(-1)[1];
+    ok('discuss: no public route keeps Discard and Discuss, no Post, with the copy hint', ids(last) === `${ASIDE_DISCARD_PREFIX}ad-3,${ASIDE_DISCUSS_PREFIX}ad-3` && last.content.includes(NO_PUBLIC_ROUTE_HINT));
+    ok('discuss: that draft lives on and its public route is unchanged', m.peekDraft('ad-3')?.text === 'Third.' && m.peekDraft('ad-3')?.origin === kept?.origin);
+    clock += ASIDE_DRAFT_TTL_MS + 1;
+    const late = modal(`${ASIDE_AGENT_TALK_PREFIX}ad-2`, 'still there?');
+    await handleAsideModal(late.it, { ...deps(m, { note: 'x', proposal: null }), agentQueue: q, now });
+    ok('discuss: an expired draft queues nothing', late.calls[0][1].content === DISCUSS_EXPIRED && q.pending().length === 0);
+  }
+  {
+    // routed through the real client
+    const dc: any = new DiscordClient(OWEN);
+    const calls: any[] = [];
+    dc.client.emit('interactionCreate', {
+      customId: `${ASIDE_TALK_PREFIX}none`, user: { id: OWEN },
+      isButton: () => false, isMessageContextMenuCommand: () => false, isModalSubmit: () => true, isChatInputCommand: () => false,
+      reply: async (o: any) => { calls.push(o); },
+    });
+    for (let i = 0; i < 20 && !calls.length; i++) await new Promise((res) => setTimeout(res, 10));
+    ok('discuss: the client routes a modal submit', calls[0]?.content === DISCUSS_EXPIRED);
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);

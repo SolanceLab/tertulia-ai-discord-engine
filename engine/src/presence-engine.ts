@@ -993,22 +993,33 @@ ${transcript}${earlierProposals ? `\n\nEarlier proposals for this channel (oldes
     images: MessageAttachment[] = [],
     // True when messages were removed from the context because their author is ignored (hidden-context.ts).
     hidden = false,
-  ): Promise<{ text: string | null; ctx?: GenerationContext; modelChainExhausted?: boolean }> {
+    // Discuss: the draft the owner is looking at and her note on it (reply-as.ts).
+    discussion?: { note: string; draft: string },
+  ): Promise<{ text: string | null; note?: string; ctx?: GenerationContext; modelChainExhausted?: boolean }> {
     const cfg = await this.liveConfig();
     const personaText = await this.personaText();
     const system = `${personaText}${this.extraGuidance(cfg)}
 
 ${say('reply.intro', { private_register: say('draft.private_register') })}${hiddenContextLine(hidden)}`;
+    // Discuss is a private exchange: an answer to her, and a revised reply only when one is useful.
+    const discussionFormat = discussion
+      ? `\n\nThis turn ${identity.owner_name} is discussing your draft with you privately. Instead of the message text only, answer in two parts, in exactly this format:\nNOTE:\n<your answer to ${identity.owner_name}; never posted>\nPROPOSED:\n<the revised reply, under the same public rules as above, or NONE if the draft needs no change>`
+      : '';
     // The other person's words are untrusted: they travel as user content, never inside the system prompt.
     const userContent = `Message from ${authorName}:\n${content}\n\n${context ? `${context}\n\n` : ''}${identity.owner_name} asked you to reply to ${authorName}'s message above.\nWrite the reply.`;
+    // Her private note goes to the model only, never into the context recorded with a posted reply.
+    const modelContent = discussion
+      ? `${userContent}\n\nYour current draft reply:\n${discussion.draft}\n\n${identity.owner_name}'s private note to you about that draft (never quote or mention it in the reply):\n${discussion.note}`
+      : userContent;
     const startedAtMs = this.now();
     const recall = recallFor(content, { guild_id: guildId ? String(guildId) : null, scope: 'server' });
     const { text, engine, model, memoryNodes, recallMs, systemPrompt = system, exhausted } = await this.modelComplete(
-      system, userContent, 400, recall, { channelName: 'a message', mode: 'direct reply' }, images,
+      `${system}${discussionFormat}`, modelContent, discussion ? 700 : 400, recall, { channelName: 'a message', mode: 'direct reply' }, images,
     );
     const ctx = this.buildGenerationContext(systemPrompt, [{ role: 'user', content: userContent }], startedAtMs, engine, model, memoryNodes, recallMs, [], content);
-    const cleaned = stripAddressDeliberation(text.trim()).trim();
-    return { text: !cleaned || /^none\.?$/i.test(cleaned) ? null : cleaned, ctx, modelChainExhausted: exhausted };
+    const parsed = discussion ? parseAside(text) : null;
+    const cleaned = stripAddressDeliberation((parsed ? parsed.proposal ?? '' : text).trim()).trim();
+    return { text: !cleaned || /^none\.?$/i.test(cleaned) ? null : cleaned, ...(parsed ? { note: parsed.note } : {}), ctx, modelChainExhausted: exhausted };
   }
 
   async respond(

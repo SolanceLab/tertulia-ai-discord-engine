@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- New: a Discuss button on every private draft card (your agent's answers, the model's `/aside` drafts and Reply as), next to Post to channel and Discard. It opens a box for your note; the answer comes back privately, with a revised draft when there is one. The earlier card keeps working until its draft expires.
+- Migration: nothing to do, the button appears by itself; see [docs/migrating.md](docs/migrating.md).
+
 ## 2.2.1
 
 - Security: `cross-spawn` 7.1.2 and `ws` 8.23.1 in the bot, and the tools server's locked packages updated, for two advisories published this week (a Windows-only command injection in `cross-spawn`; memory exhaustion from unbounded pong replies in `ws`). The package updates change nothing in how the bot behaves.

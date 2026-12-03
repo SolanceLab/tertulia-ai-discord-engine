@@ -20,6 +20,13 @@ import { Listener, cleanSessionId } from './agent-listener.js';
 export const ASIDE_POST_PREFIX = 'aside-post:';
 export const ASIDE_DEFAULT_NAME = 'aside';
 export const ASIDE_DISCARD_PREFIX = 'aside-drop:';
+/** Discuss: the button, then one modal prefix per kind of draft (the model's, the Agent window's). */
+export const ASIDE_DISCUSS_PREFIX = 'aside-discuss:';
+export const ASIDE_TALK_PREFIX = 'aside-talk:';
+export const ASIDE_AGENT_TALK_PREFIX = 'aside-talk-agent:';
+export const DISCUSS_INPUT_ID = 'note';
+export const DISCUSS_EXPIRED = 'This draft has expired or was already used. Ask again.';
+export const DISCUSS_NOTE_MAX = 2000;
 export const ASIDE_DRAFT_TTL_MS = 15 * 60_000;      // a Discord interaction token lives 15 min
 export const ASIDE_HISTORY_TTL_MS = 30 * 60_000;
 export const ASIDE_HISTORY_MAX = 6;
@@ -89,7 +96,9 @@ export interface DraftOrigin {
 }
 /** A right-click origin: it always names its message. */
 export type RightClickOrigin = DraftOrigin & { targetMessageId: string; targetAuthorName: string };
-export interface AsideDraft { channelId: string; text: string; expiresAt: number; origin?: DraftOrigin }
+/** What Discuss needs to know about a draft: who wrote it and where. */
+export interface AsideDraftTalk { agent: boolean; guildId: string | null; channelName: string }
+export interface AsideDraft { channelId: string; text: string; expiresAt: number; origin?: DraftOrigin; talk?: AsideDraftTalk }
 
 /** Short-lived, in-process memory: drafts waiting for a tap, and the back-and-forth per channel. */
 export class AsideMemory {
@@ -111,11 +120,20 @@ export class AsideMemory {
     return o;
   }
 
-  putDraft(id: string, channelId: string, text: string, origin?: DraftOrigin): void {
+  /**
+   * `ownTtl`: a draft revised through Discuss lives its own 15 minutes although it carries an older origin;
+   * Post still refuses to use that origin once the origin's token is over.
+   */
+  putDraft(id: string, channelId: string, text: string, origin?: DraftOrigin, talk?: AsideDraftTalk, ownTtl = false): void {
     this.prune();
     // The reused interaction token dies 15 min after the command, so the draft never outlives its origin.
-    const expiresAt = Math.min(this.now() + ASIDE_DRAFT_TTL_MS, origin ? origin.startedAt + ASIDE_DRAFT_TTL_MS : Infinity);
-    this.drafts.set(id, { channelId, text, expiresAt, ...(origin ? { origin } : {}) });
+    const expiresAt = Math.min(this.now() + ASIDE_DRAFT_TTL_MS, origin && !ownTtl ? origin.startedAt + ASIDE_DRAFT_TTL_MS : Infinity);
+    this.drafts.set(id, { channelId, text, expiresAt, ...(origin ? { origin } : {}), ...(talk ? { talk } : {}) });
+  }
+  /** Reads a draft without using it up (Discuss leaves the card as it was). */
+  peekDraft(id: string): AsideDraft | null {
+    this.prune();
+    return this.drafts.get(id) ?? null;
   }
   /** One-shot: a draft can be posted or discarded once, never twice. */
   takeDraft(id: string): AsideDraft | null {
@@ -196,6 +214,11 @@ export interface AgentAside {
   claimedBy?: string | null;
   /** The ORIGINAL command interaction's follow-up. With `flags: EPHEMERAL` it is private; without flags it is a public post. Never serialized. */
   followUp(opts: { content: string; flags?: number; components?: unknown[]; allowedMentions?: { parse: string[] } }): Promise<unknown>;
+  /**
+   * Sent through Discuss: `followUp` belongs to the modal and is used privately only. A public post can only
+   * go through the discussed draft's own origin (absent when that draft had none). Never serialized.
+   */
+  discussed?: { origin?: DraftOrigin };
 }
 
 export interface AgentPendingItem {
@@ -399,21 +422,27 @@ export async function deliverAgentAnswer(
   if (deps.now() - a.createdAt < AGENT_REPLY_WINDOW_MS) {
     // Where the bot is not a member, a slash command's follow-up shows the private card as a snippet (23 Oct). Only a
     // right-click origin (Reply as / Send to) posts as a reply to the message, so that is the one route; none fresh = no Post button.
-    let origin: DraftOrigin = { followUp: (o) => a.followUp(o), startedAt: a.startedAt ?? a.createdAt };
+    let origin: DraftOrigin | undefined = a.discussed ? a.discussed.origin : { followUp: (o) => a.followUp(o), startedAt: a.startedAt ?? a.createdAt };
     let noRoute = false;
+    // A discussed draft keeps its older origin without being cut short by it, unless that origin is the only public route.
+    let ownTtl = Boolean(a.discussed);
     if (proposal && deps.botCanPostIn) {
       let member = true;
       try { member = await deps.botCanPostIn(a.channelId); } catch (err: any) { deps.log('membership check failed; treating the bot as a member', { error: err?.message }); }
-      if (!member) {
+      if (!member && a.discussed) {
+        ownTtl = false;
+        noRoute = !origin?.targetMessageId || deps.now() - origin.startedAt >= ASIDE_DRAFT_TTL_MS;
+      } else if (!member) {
         const rc = memory.freshOrigin(a.channelId);
         if (rc) origin = rc; else noRoute = true;
       }
     }
-    const draftId = proposal && !noRoute ? deps.newId() : null;
-    if (draftId && proposal) memory.putDraft(draftId, a.channelId, proposal, origin);
+    // A discussed draft with no public route can still be discussed or discarded: no Post, the origin unchanged.
+    const draftId = proposal && (!noRoute || a.discussed) ? deps.newId() : null;
+    if (draftId && proposal) memory.putDraft(draftId, a.channelId, proposal, origin, { agent: true, guildId: a.guildId, channelName: a.channelName }, ownTtl || noRoute);
     try {
       const shown = noRoute ? withStatus(content, `*${NO_PUBLIC_ROUTE_HINT}*`) : content;
-      await a.followUp(draftId ? { content, flags: EPHEMERAL, components: asideButtons(draftId) } : { content: shown, flags: EPHEMERAL });
+      await a.followUp(draftId ? { content: shown, flags: EPHEMERAL, components: asideButtons(draftId, !noRoute) } : { content: shown, flags: EPHEMERAL });
       queue.take(id);
       memory.addTurn(a.channelId, { question: a.question, note, proposal });
       deps.log('agent window aside answered privately', { channelId: a.channelId });
@@ -482,14 +511,27 @@ export const withStatus = (body: string | undefined, status: string): string => 
   return `${b.length > room ? `${b.slice(0, Math.max(0, room - 1))}…` : b}${tail}`;
 };
 
-export function asideButtons(id: string) {
+export function asideButtons(id: string, canPost = true) {
   return [{
     type: 1,
     components: [
-      { type: 2, style: 1, label: 'Post to channel', custom_id: `${ASIDE_POST_PREFIX}${id}` },
+      ...(canPost ? [{ type: 2, style: 1, label: 'Post to channel', custom_id: `${ASIDE_POST_PREFIX}${id}` }] : []),
       { type: 2, style: 2, label: 'Discard', custom_id: `${ASIDE_DISCARD_PREFIX}${id}` },
+      { type: 2, style: 2, label: 'Discuss', custom_id: `${ASIDE_DISCUSS_PREFIX}${id}` },
     ],
   }];
+}
+
+/** The Discuss window: one paragraph box. */
+export function discussModal(customId: string) {
+  return {
+    custom_id: customId,
+    title: 'Discuss this draft',
+    components: [{
+      type: 1,
+      components: [{ type: 4, style: 2, custom_id: DISCUSS_INPUT_ID, label: 'What would you like to discuss?', max_length: DISCUSS_NOTE_MAX, required: true }],
+    }],
+  };
 }
 
 export function renderAside(note: string, proposal: string | null, channelName: string): string {
@@ -599,10 +641,112 @@ export async function handleAsideCommand(interaction: AsideCommandLike, deps: As
   const id = deps.newId();
   deps.memory.putDraft(id, channelId, res.proposal, interaction.followUp
     ? { followUp: (o) => interaction.followUp!(o), startedAt: interaction.createdTimestamp ?? (deps.now ?? Date.now)() }
-    : undefined);
+    : undefined, { agent: false, guildId: interaction.guildId ?? null, channelName: channel.channelName });
   await interaction.editReply({ content, components: asideButtons(id) });
   deps.log('aside answered with a proposal', { channelId });
   return true;
+}
+
+export interface AsideModalLike {
+  customId: string;
+  user: { id: string };
+  /** When the modal was submitted (ms). */
+  createdTimestamp?: number;
+  fields: { getTextInputValue(id: string): string };
+  reply(opts: { content: string; flags: number }): Promise<unknown>;
+  deferReply(opts: { flags: number }): Promise<unknown>;
+  editReply(opts: { content: string; components?: unknown[] }): Promise<unknown>;
+  followUp(opts: { content: string; flags?: number; components?: unknown[]; allowedMentions?: { parse: string[] } }): Promise<unknown>;
+}
+
+export type AsideModalDeps = Omit<AsideCommandDeps, 'commandName' | 'followupName' | 'rawChannelNames'>;
+
+/** The channel's aside history, with the discussed draft at the end when it is not already the latest turn. */
+function historyWithDraft(turns: AsideTurn[], text: string, at: number): AsideTurn[] {
+  return turns[turns.length - 1]?.proposal === text ? turns : [...turns, { question: '(the draft being discussed)', note: '', proposal: text, at }];
+}
+
+/** The owner's note on a draft. Returns true when the modal was the aside's (handled), false otherwise. */
+export async function handleAsideModal(interaction: AsideModalLike, deps: AsideModalDeps): Promise<boolean> {
+  const toAgent = interaction.customId.startsWith(ASIDE_AGENT_TALK_PREFIX);
+  if (!toAgent && !interaction.customId.startsWith(ASIDE_TALK_PREFIX)) return false;
+  if (!deps.ownerUserId || interaction.user.id !== deps.ownerUserId) {
+    await interaction.reply({ content: 'Not available.', flags: EPHEMERAL });
+    return true;
+  }
+  const draft = deps.memory.peekDraft(interaction.customId.slice((toAgent ? ASIDE_AGENT_TALK_PREFIX : ASIDE_TALK_PREFIX).length));
+  if (!draft) {
+    await interaction.reply({ content: DISCUSS_EXPIRED, flags: EPHEMERAL });
+    return true;
+  }
+  const note = interaction.fields.getTextInputValue(DISCUSS_INPUT_ID).trim().slice(0, DISCUSS_NOTE_MAX);
+  if (!note) {
+    await interaction.reply({ content: 'Nothing to discuss: the box was empty.', flags: EPHEMERAL });
+    return true;
+  }
+  await interaction.deferReply({ flags: EPHEMERAL });
+  try {
+    await answerDiscussion(interaction, deps, draft, note, toAgent);
+  } catch (err: any) {
+    // Already deferred; never leave it on "thinking".
+    deps.log('aside discuss failed', { error: err?.message });
+    try { await interaction.editReply({ content: 'Something went wrong. Press Discuss again in a moment.' }); }
+    catch (e2: any) { deps.log('aside discuss error edit failed', { error: e2?.message }); }
+  }
+  return true;
+}
+
+async function answerDiscussion(interaction: AsideModalLike, deps: AsideModalDeps, draft: AsideDraft, note: string, toAgent: boolean): Promise<void> {
+  const { channelId } = draft;
+  const now = deps.now ?? Date.now;
+  if (toAgent) {
+    if (deps.agentEnabled && !(await deps.agentEnabled())) {
+      await interaction.editReply({ content: AGENT_OFF_NOTICE });
+      return;
+    }
+    if (!deps.agentQueue) {
+      await interaction.editReply({ content: "The Agent window isn't reachable from here right now." });
+      return;
+    }
+    const channel = await deps.readChannel(channelId);
+    deps.agentQueue.add({
+      id: deps.newId(), channelId, guildId: draft.talk?.guildId ?? null,
+      channelName: draft.talk?.channelName ?? cleanChannelName(channel?.channelName) ?? 'this-channel',
+      question: note, transcript: renderAgentTranscript(channel?.window ?? [], { guestText: deps.agentGuestText === true }),
+      history: historyWithDraft(deps.memory.turns(channelId), draft.text, now()),
+      followUpAsk: true,
+      ...(windowHidden((channel?.window ?? []) as any) ? { hiddenContext: true as const } : {}),
+      createdAt: now(), claimedAt: null,
+      ...(interaction.createdTimestamp ? { startedAt: interaction.createdTimestamp } : {}),
+      followUp: (o) => interaction.followUp(o),
+      discussed: draft.origin ? { origin: draft.origin } : {},
+    });
+    deps.log('agent window discussion queued', { channelId });
+    await interaction.editReply({ content: `📨 ${agentDestination(deps.agentQueue)}. The answer will appear here, privately, or in your DMs if it takes longer than 15 minutes.` });
+    return;
+  }
+  const channel = await deps.readChannel(channelId);
+  if (!channel) {
+    await interaction.editReply({ content: "I can't read this channel." });
+    return;
+  }
+  const guildId = draft.talk?.guildId ?? null;
+  const res = await deps.aside(channel.channelName, channel.window, note, historyWithDraft(deps.memory.turns(channelId), draft.text, now()), channelId, guildId);
+  if (!res.note && !res.proposal) {
+    await interaction.editReply({ content: res.modelChainExhausted ? 'No model answered just now. Press Discuss again in a moment.' : 'Nothing came back. Press Discuss again in a moment.' });
+    return;
+  }
+  deps.memory.addTurn(channelId, { question: note, note: res.note, proposal: res.proposal });
+  const content = renderAside(res.note, res.proposal, channel.channelName);
+  if (!res.proposal) {
+    await interaction.editReply({ content, components: [] });
+    return;
+  }
+  const id = deps.newId();
+  // The public route stays the discussed draft's own; the modal is never one.
+  deps.memory.putDraft(id, channelId, res.proposal, draft.origin, { agent: false, guildId, channelName: channel.channelName }, true);
+  await interaction.editReply({ content, components: asideButtons(id) });
+  deps.log('aside discussion answered with a proposal', { channelId });
 }
 
 /** Nothing a posted proposal says ever pings anyone through the button path. */
@@ -660,6 +804,7 @@ export interface AsideButtonLike {
   reply(opts: { content: string; flags: number }): Promise<unknown>;
   deferUpdate(): Promise<unknown>;
   editReply(opts: { content?: string; components?: unknown[] }): Promise<unknown>;
+  showModal?(modal: ReturnType<typeof discussModal>): Promise<unknown>;
   message?: { content?: string };
 }
 
@@ -681,10 +826,19 @@ export const ORIGIN_EXPIRED = 'This draft expired; right-click the message again
 export async function handleAsideButton(interaction: AsideButtonLike, deps: AsideButtonDeps): Promise<boolean> {
   const isPost = interaction.customId.startsWith(ASIDE_POST_PREFIX);
   const isDrop = interaction.customId.startsWith(ASIDE_DISCARD_PREFIX);
-  if (!isPost && !isDrop) return false;
-  deps.log(`aside ${isPost ? 'post' : 'discard'} button clicked`);
+  const isTalk = interaction.customId.startsWith(ASIDE_DISCUSS_PREFIX);
+  if (!isPost && !isDrop && !isTalk) return false;
+  deps.log(`aside ${isPost ? 'post' : isDrop ? 'discard' : 'discuss'} button clicked`);
   if (!deps.ownerUserId || interaction.user.id !== deps.ownerUserId) {
     await interaction.reply({ content: 'Not available.', flags: EPHEMERAL });
+    return true;
+  }
+  if (isTalk) {
+    // The modal must be the FIRST response. A missing draft is reported when it is submitted.
+    const id = interaction.customId.slice(ASIDE_DISCUSS_PREFIX.length);
+    const prefix = deps.memory.peekDraft(id)?.talk?.agent ? ASIDE_AGENT_TALK_PREFIX : ASIDE_TALK_PREFIX;
+    try { await interaction.showModal!(discussModal(`${prefix}${id}`)); }
+    catch (err: any) { deps.log('aside discuss window could not be opened', { error: err?.message }); }
     return true;
   }
   // Acknowledge first: Discord gives 3 s, and a missed one shows "This interaction failed".

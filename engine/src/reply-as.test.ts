@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { parseIdentity } from './config/identity-defaults.js';
 import {
   replyCommand, jumpLink, wasDowngradedToPrivate, REPLY_ALLOWED_MENTIONS, handleReplyCommand, REPLY_DRAFT_TTL_MS,
-  quoteSnippet, REPLY_DISCARD_PREFIX, formatPublicReply, replyCommandFor, ReplyMemory, REPLY_POST_PREFIX, handleReplyButton, capToPreview, REPLY_EXPIRED, isReplyOwner,
+  quoteSnippet, REPLY_DISCARD_PREFIX, handleReplyModal, REPLY_TALK_PREFIX, formatPublicReply, replyCommandFor, ReplyMemory, REPLY_POST_PREFIX, handleReplyButton, capToPreview, REPLY_DISCUSS_PREFIX, REPLY_EXPIRED, isReplyOwner,
 } from './reply-as.js';
 import { AgentAsideQueue, AsideMemory, handleAsideCommand } from './aside.js';
 
@@ -122,7 +122,7 @@ async function run() {
     await handleReplyCommand(it, deps(mem, 'Yes, I will be there.', seen));
     ok('draft: deferred privately, context is only that message and its author', calls[0][0] === 'defer' && calls[0][1].flags === 64 && seen[0].a === 'Mara' && seen[0].c === 'are you coming tonight?' && seen[0].g === G);
     const edit = calls.find((c) => c[0] === 'edit')[1];
-    ok('draft: shows the formatted post, the outside-apps hint, and Post / Discard', edit.content.includes('> **Mara**: are you coming tonight?') && edit.content.includes('Yes, I will be there.') && /outside apps/.test(edit.content) && edit.components[0].components.length === 2);
+    ok('draft: shows the formatted post, the outside-apps hint, and Post / Discard', edit.content.includes('> **Mara**: are you coming tonight?') && edit.content.includes('Yes, I will be there.') && /outside apps/.test(edit.content) && edit.components[0].components.length === 3);
     ok('draft: nothing public yet', !calls.some((c) => c[0] === 'followUp'));
     const b = button(`${REPLY_POST_PREFIX}d1`);
     await handleReplyButton(b.it, bdeps(mem));
@@ -359,6 +359,67 @@ async function run() {
     await handleReplyButton(button(`${REPLY_POST_PREFIX}id1`).it, bdeps(mem));
     const t = hist.turns(C);
     ok('history: posting the older of two identical drafts marks that one, not the newer', t.length === 2 && t[0].posted === true && !t[1].posted);
+  }
+  // ── Discuss ──
+  {
+    let t = 1_000_000;
+    const mem = new ReplyMemory(() => t);
+    const seen: any[] = [];
+    let n = 0;
+    const d = { ...deps(mem, 'x'), newId: () => `t${++n}`, generate: async (...a: any[]) => { seen.push(a); return { text: `draft ${seen.length}` }; } };
+    const original = command();
+    original.it.createdTimestamp = t;
+    await handleReplyCommand(original.it, d);
+    const open = button(`${REPLY_DISCUSS_PREFIX}t1`);
+    (open.it as any).showModal = async (m: any) => { open.calls.push(['modal', m]); };
+    await handleReplyButton(open.it, bdeps(mem));
+    ok('discuss: the button opens the modal as its first and only response', open.calls.length === 1 && open.calls[0][0] === 'modal' && open.calls[0][1].custom_id === `${REPLY_TALK_PREFIX}t1`);
+    const other = button(`${REPLY_DISCUSS_PREFIX}t1`, '999');
+    await handleReplyButton(other.it, bdeps(mem));
+    ok('discuss: anyone else is refused', other.calls.length === 1 && other.calls[0][1].content === 'Not available.');
+    const modal = (customId: string, user = OWEN) => {
+      const calls: any[] = [];
+      return { calls, it: {
+        customId, user: { id: user }, fields: { getTextInputValue: () => 'warmer' },
+        reply: async (o: any) => { calls.push(['reply', o]); },
+        deferReply: async (o: any) => { calls.push(['defer', o]); },
+        editReply: async (o: any) => { calls.push(['edit', o]); },
+        followUp: async (o: any) => { calls.push(['followUp', o]); },
+      } };
+    };
+    const stranger = modal(`${REPLY_TALK_PREFIX}t1`, '999');
+    await handleReplyModal(stranger.it, d);
+    ok('discuss: anyone else cannot submit', stranger.calls[0][1].content === 'Not available.' && seen.length === 1);
+    t += 10 * 60_000;
+    const s = modal(`${REPLY_TALK_PREFIX}t1`);
+    await handleReplyModal(s.it, d);
+    const card = s.calls.at(-1)[1];
+    ok('discuss: the generator gets the same message, the note and the current draft', seen[1][1] === seen[0][1] && seen[1][6].note === 'warmer' && seen[1][6].draft === 'draft 1');
+    ok('discuss: a new private card with three buttons', s.calls[0][0] === 'defer' && s.calls[0][1].flags === 64 && card.content.includes('draft 2') && card.components[0].components.map((x: any) => x.custom_id).join() === `${REPLY_POST_PREFIX}t2,reply-drop:t2,${REPLY_DISCUSS_PREFIX}t2`);
+    ok('discuss: the old draft is still there, same reply target', mem.peek('t1')?.reply === 'draft 1' && mem.peek('t2')?.targetMessageId === M);
+    await handleReplyButton(button(`${REPLY_POST_PREFIX}t2`).it, { ...bdeps(mem), now: () => t });
+    ok('discuss: the revised draft posts through the original right-click', original.calls.filter((c) => c[0] === 'followUp').length === 1 && original.calls.at(-1)[1].content.endsWith('draft 2'));
+    await handleReplyModal(modal(`${REPLY_TALK_PREFIX}t1`).it, d);
+    t += 6 * 60_000;
+    const late = button(`${REPLY_POST_PREFIX}t3`);
+    await handleReplyButton(late.it, { ...bdeps(mem), now: () => t });
+    ok('discuss: with the right-click over and no way to send, nothing is posted', original.calls.filter((c) => c[0] === 'followUp').length === 1 && late.calls.at(-1)[1].content.includes(REPLY_EXPIRED));
+    const gone = modal(`${REPLY_TALK_PREFIX}t1`);
+    await handleReplyModal(gone.it, d);
+    ok('discuss: an expired draft says so privately', gone.calls.length === 1 && gone.calls[0][1].content === 'This draft has expired or was already used. Ask again.' && gone.calls[0][1].flags === 64);
+    // a question gets an answer; Post belongs to a revision only
+    await handleReplyCommand(command().it, d);
+    const id = `t${n}`;
+    const asked = modal(`${REPLY_TALK_PREFIX}${id}`);
+    await handleReplyModal(asked.it, { ...d, generate: async () => ({ text: null, note: 'Because it is a question.' }) });
+    ok('discuss: an answer with no revision has no buttons and no new draft', asked.calls.at(-1)[1].content === 'Because it is a question.' && asked.calls.at(-1)[1].components.length === 0 && `t${n}` === id);
+    const both = modal(`${REPLY_TALK_PREFIX}${id}`);
+    await handleReplyModal(both.it, { ...d, generate: async () => ({ text: 'Revised.', note: 'Here is why.' }) });
+    const revised = both.calls.at(-1)[1];
+    ok('discuss: answer and revision come together, the draft holds the revision only', revised.content.startsWith('Here is why.\n\n**Draft**') && revised.components[0].components.length === 3 && mem.peek(`t${n}`)?.reply === 'Revised.' && !mem.peek(`t${n}`)?.text.includes('Here is why.'));
+    const long = modal(`${REPLY_TALK_PREFIX}${id}`);
+    await handleReplyModal(long.it, { ...d, generate: async () => ({ text: 'Revised.', note: 'w'.repeat(1990) }) });
+    ok('discuss: a long answer follows privately and the draft is not cut', long.calls.find((c) => c[0] === 'edit')[1].content.startsWith('**Draft**') && long.calls.at(-1)[0] === 'followUp' && long.calls.at(-1)[1].flags === 64);
   }
   console.log(`\n${pass} passed, ${fail} failed`);
   if (fail > 0) process.exit(1);

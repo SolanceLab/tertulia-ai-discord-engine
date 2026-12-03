@@ -52,11 +52,11 @@ import type { PresenceConfig } from './presence-config.js';
 import { DEFAULTS as PRESENCE_DEFAULTS, type AgentWindow, isIgnoredAuthor, parseAgentWindow, agentHolds } from './presence-config.js';
 import { AgentPresence } from './agent-presence.js';
 import { handleAgentInteraction } from './agent-window.js';
-import { handleReplyCommand, ReplyMemory, handleReplyButton } from './reply-as.js';
+import { handleReplyCommand, handleReplyModal, ReplyMemory, type ReplyCommandDeps, handleReplyButton } from './reply-as.js';
 import { REPLY_BLOCK_MAX, handleContextCommand, type ContextMessage, ContextTags, collectReplyContextFull, type ContextReaders } from './reply-context.js';
 import { handleSendCommand } from './send-to.js';
 import { toMessageAttachments } from './attachments.js';
-import { FOLLOWUP_DEFAULT_NAME, AgentAsideQueue, InteractionChannelNames, isSendDeniedError, linkMentions, isNoAccessError, sendOrNoAccess, ASIDE_DEFAULT_NAME, AsideMemory, agentExpiredNotice, deliverAgentAnswer, dmIsBotsOwn, handleAsideButton, handleAsideCommand, massPingReason } from './aside.js';
+import { FOLLOWUP_DEFAULT_NAME, AgentAsideQueue, InteractionChannelNames, isSendDeniedError, linkMentions, isNoAccessError, sendOrNoAccess, ASIDE_DEFAULT_NAME, AsideMemory, type AsideModalDeps, agentExpiredNotice, deliverAgentAnswer, handleAsideModal, dmIsBotsOwn, handleAsideButton, handleAsideCommand, massPingReason } from './aside.js';
 import { leaksPrivateRegister } from './reserved-register.js';
 import { PresenceDebouncer, isOnlineStatus } from './presence-debounce.js';
 import { addressesOwner, classifyRefs, fallbackPattern, buildPreCheckPattern } from './classify.js';
@@ -595,6 +595,43 @@ export class DiscordClient extends EventEmitter {
     logger.info('Discord', 'owned-channel sweep done', res);
   }
 
+  /** What the aside command and its Discuss window share. */
+  private asideDeps(): AsideModalDeps {
+    return {
+      ownerUserId: this.ownerUserId,
+      memory: this.asideMemory,
+      readChannel: (channelId) => this.readAsideChannel(channelId),
+      aside: async (channelName, window, question, history, channelId, guildId) => {
+        if (!this.ambientEngine) return { note: 'Presence is off right now, so I cannot think this through here.', proposal: null };
+        return this.ambientEngine.privateAside(channelName, window as WindowMessage[], question, history, channelId, guildId ?? null);
+      },
+      newId: () => crypto.randomUUID(),
+      log: (message, data) => logger.info('Aside', message, data),
+      agentQueue: this.agentAsides,
+      agentEnabled: () => this.agentEnabled(),
+      agentGuestText: this.agentGuestText,
+    };
+  }
+
+  /** What "Reply as" and its Discuss window share. */
+  private replyDeps(): ReplyCommandDeps {
+    return {
+      commandName: identity.reply_command,
+      ownerUserId: this.ownerUserId,
+      memory: this.replyMemory,
+      history: this.asideMemory,
+      context: (info) => collectReplyContextFull(this.contextReaders(), info, { blockMax: REPLY_BLOCK_MAX }),
+      hideMessage: (m) => this.messageHiddenByHook(m),
+      generate: async (authorName, content, guildId, context, images, hidden, discussion) => {
+        if (!this.ambientEngine) return { text: null };
+        return this.ambientEngine.replyToMessage(authorName, content, guildId, context, images ?? [], hidden === true, discussion);
+      },
+      registerPosted: (messageId, ctx) => this.generationContext?.register(messageId, ctx as any),
+      newId: () => crypto.randomUUID(),
+      log: (message, data) => logger.info('Reply', message, data),
+    };
+  }
+
   private setupEventHandlers(): void {
     // Discord sends the channel (with its name) in every interaction payload, even in servers the bot is not in; discord.js drops it there, so keep it by interaction id. 'raw' fires before interactionCreate.
     (this.client as any).on('raw', (packet: any) => { if (packet?.t === 'INTERACTION_CREATE') this.interactionChannelNames.remember(packet.d?.id, packet.d?.channel?.name); });
@@ -634,21 +671,7 @@ export class DiscordClient extends EventEmitter {
       // "Reply as <bot>": the owner's right-click message command (reply-as.ts).
       if (interaction.isMessageContextMenuCommand()) {
         try {
-          const handled = await handleReplyCommand(interaction as any, {
-            commandName: identity.reply_command,
-            ownerUserId: this.ownerUserId,
-            memory: this.replyMemory,
-            history: this.asideMemory,
-            context: (info) => collectReplyContextFull(this.contextReaders(), info, { blockMax: REPLY_BLOCK_MAX }),
-            hideMessage: (m) => this.messageHiddenByHook(m),
-            generate: async (authorName, content, guildId, context, images, hidden) => {
-              if (!this.ambientEngine) return { text: null };
-              return this.ambientEngine.replyToMessage(authorName, content, guildId, context, images ?? [], hidden === true);
-            },
-            registerPosted: (messageId, ctx) => this.generationContext?.register(messageId, ctx as any),
-            newId: () => crypto.randomUUID(),
-            log: (message, data) => logger.info('Reply', message, data),
-          });
+          const handled = await handleReplyCommand(interaction as any, this.replyDeps());
           if (!handled) {
             const tagged = await handleContextCommand(interaction as any, {
               commandName: identity.context_command,
@@ -685,25 +708,24 @@ export class DiscordClient extends EventEmitter {
         }
         return;
       }
+      // The Discuss window on a private draft card (aside.ts, reply-as.ts).
+      if (interaction.isModalSubmit?.()) {
+        try {
+          if (await handleAsideModal(interaction as any, this.asideDeps())) return;
+          await handleReplyModal(interaction as any, this.replyDeps());
+        } catch (err: any) {
+          logger.error('Aside', 'discuss submit failed', { error: err?.message });
+        }
+        return;
+      }
       if (!interaction.isChatInputCommand()) return;
       // The private aside (/aside in the deployment, /aside in the public module).
       try {
         const handled = await handleAsideCommand(interaction as any, {
+          ...this.asideDeps(),
           commandName: this.asideCommandName,
           followupName: this.followupCommandName,
-          ownerUserId: this.ownerUserId,
-          memory: this.asideMemory,
-          readChannel: (channelId) => this.readAsideChannel(channelId),
           rawChannelNames: this.interactionChannelNames,
-          aside: async (channelName, window, question, history, channelId, guildId) => {
-            if (!this.ambientEngine) return { note: 'Presence is off right now, so I cannot think this through here.', proposal: null };
-            return this.ambientEngine.privateAside(channelName, window as WindowMessage[], question, history, channelId, guildId ?? null);
-          },
-          newId: () => crypto.randomUUID(),
-          log: (message, data) => logger.info('Aside', message, data),
-          agentQueue: this.agentAsides,
-          agentEnabled: () => this.agentEnabled(),
-          agentGuestText: this.agentGuestText,
         });
         if (handled) return;
       } catch (err: any) {

@@ -14,12 +14,14 @@ import { identity } from './config/identity.js';
 import type { Identity } from './config/identity-defaults.js';
 import { ownerPointedImages, toMessageAttachments, describeFiles, type MessageAttachment } from './attachments.js';
 import { HIDDEN_CONTEXT_CARD_LINE } from './hidden-context.js';
-import { wasDowngradedToPrivate, withStatus, plainFailureReason, ASIDE_QUESTION_MAX, massPingReason } from './aside.js';
+import { wasDowngradedToPrivate, withStatus, DISCUSS_INPUT_ID, discussModal, DISCUSS_EXPIRED, plainFailureReason, ASIDE_QUESTION_MAX, DISCUSS_NOTE_MAX, massPingReason } from './aside.js';
 
 export { wasDowngradedToPrivate };
 
 export const REPLY_DISCARD_PREFIX = 'reply-drop:';
+export const REPLY_TALK_PREFIX = 'reply-talk:';
 export const REPLY_POST_PREFIX = 'reply-post:';
+export const REPLY_DISCUSS_PREFIX = 'reply-discuss:';
 export const REPLY_DRAFT_TTL_MS = 15 * 60_000;      // a Discord interaction token lives 15 min
 export const REPLY_QUOTE_MAX = 80;
 const DISCORD_MAX = 2000;
@@ -94,6 +96,7 @@ export function replyButtons(id: string) {
     components: [
       { type: 2, style: 1, label: 'Post to channel', custom_id: `${REPLY_POST_PREFIX}${id}` },
       { type: 2, style: 2, label: 'Discard', custom_id: `${REPLY_DISCARD_PREFIX}${id}` },
+      { type: 2, style: 2, label: 'Discuss', custom_id: `${REPLY_DISCUSS_PREFIX}${id}` },
     ],
   }];
 }
@@ -113,8 +116,31 @@ export interface ReplyDraft {
   onPosted?(sent: unknown): void;
   /** Set after a draft is recorded in the aside history: Post marks that entry posted. */
   markPosted?(): void;
+  /** What Discuss needs to run the generator again for the same message. */
+  talk?: ReplyTalk;
+  /** Set on a draft revised through Discuss, which outlives the command: when `followUp`'s 15 minutes began. */
+  originStartedAt?: number;
   expiresAt: number;
 }
+
+export interface ReplyTalk {
+  authorName: string;
+  /** The message's own text, for the quote line. */
+  content: string;
+  /** The message as the model reads it (attachments named). */
+  promptContent: string;
+  guildId: string | null;
+  channelId: string;
+  targetMessageId: string;
+  context: string;
+  images: MessageAttachment[];
+  hidden: boolean;
+  /** When the right-click happened (ms). */
+  startedAt: number;
+}
+
+/** The owner's note on a draft, handed to the generator with that draft. */
+export interface ReplyDiscussion { note: string; draft: string }
 
 /** Drafts waiting for a tap. In-process only; the interaction token's life bounds them. */
 export class ReplyMemory {
@@ -124,6 +150,11 @@ export class ReplyMemory {
   put(id: string, draft: Omit<ReplyDraft, 'expiresAt'>, startedAt: number = this.now()): void {
     this.prune();
     this.drafts.set(id, { ...draft, expiresAt: startedAt + REPLY_DRAFT_TTL_MS });
+  }
+  /** Reads a draft without using it up (Discuss leaves the card as it was). */
+  peek(id: string): ReplyDraft | null {
+    this.prune();
+    return this.drafts.get(id) ?? null;
   }
   /** One-shot: a draft can be posted or discarded once, never twice. */
   take(id: string): ReplyDraft | null {
@@ -179,7 +210,9 @@ export interface ReplyCommandDeps {
   ownerUserId: string | null;
   memory: ReplyMemory;
   /** The reply for one message, drafted through the model service. text null = nothing came back. */
-  generate(authorName: string, content: string, guildId: string | null, context: string, images?: MessageAttachment[], hidden?: boolean): Promise<{ text: string | null; ctx?: unknown; modelChainExhausted?: boolean }>;
+  generate(authorName: string, content: string, guildId: string | null, context: string, images?: MessageAttachment[], hidden?: boolean, discussion?: ReplyDiscussion): Promise<{ text: string | null;
+    /** Discuss only: the private answer to the owner. */
+    note?: string; ctx?: unknown; modelChainExhausted?: boolean }>;
   /**
    * The context block for this message (messages around it, the message it replies to, the owner's tagged
    * messages), as data for the prompt. '' = none. Never allowed to fail the reply.
@@ -221,6 +254,95 @@ export function renderReplyDraft(publicText: string, hidden = false): string {
   // The ignore-list note is for the owner's card only; the public text never carries it.
   const note = hidden ? `\n*${HIDDEN_CONTEXT_CARD_LINE}*` : '';
   return fit(`**Draft** (only you see this):\n${publicText.slice(0, BODY_MAX)}\n\n*${REPLY_OUTSIDE_APPS_HINT}*${note}`);
+}
+
+/** A generated reply as a draft: the public text, its history entry and its audit hook. */
+function buildReplyCard(deps: ReplyCommandDeps, talk: ReplyTalk, reply: string, ctx: unknown, followUp: ReplyDraft['followUp']): { id: string; draft: Omit<ReplyDraft, 'expiresAt'> } {
+  const { authorName, content, guildId, channelId, targetMessageId, context } = talk;
+  // The preview shows BODY_MAX characters; cap the stored post to the same, so Post publishes exactly what was shown.
+  const text = capToPreview(formatPublicReply({ authorName, content: content || '(attachment)', guildId, channelId, messageId: targetMessageId, reply }));
+  // What goes public is the text after the quote block; history records exactly that, not the untruncated model reply.
+  const sep = text.indexOf('\n\n');
+  const posted = sep >= 0 ? text.slice(sep + 2).trim() : reply;
+  const id = deps.newId();
+  const onPosted = ctx !== undefined && deps.registerPosted
+    ? (sent: unknown) => { const mid = (sent as any)?.id; if (mid) deps.registerPosted!(String(mid), ctx); }
+    : undefined;
+  // The aside history is what /followup reads: record the exchange as /aside would (owner's turn, then the draft).
+  let markPosted: (() => void) | undefined;
+  if (deps.history) {
+    try {
+      const n = context ? context.split('\n').filter((l) => l.trim()).length : 0;
+      // Only WHICH message, never its text: this slot is read later as the owner's own words, and guest text must not
+      // reach a /followup (or a Agent window session) that way (commit security review, 22 Oct). The draft carries the gist.
+      const question = `[Reply as, on ${authorName}'s message${n ? `; ${n} context lines` : ''}]`.slice(0, ASIDE_QUESTION_MAX);
+      const turn = deps.history.addTurn(channelId, { question, note: posted, proposal: posted });
+      markPosted = () => { deps.history!.markPosted(channelId, turn); };
+    } catch (err: any) { deps.log('reply history record failed', { error: err?.message }); }
+  }
+  return { id, draft: { text, reply: posted, channelId, targetMessageId, followUp, onPosted, markPosted, talk } };
+}
+
+export interface ReplyModalLike {
+  customId: string;
+  user: { id: string };
+  fields: { getTextInputValue(id: string): string };
+  reply(opts: { content: string; flags: number }): Promise<unknown>;
+  deferReply(opts: { flags: number }): Promise<unknown>;
+  editReply(opts: { content: string; components?: unknown[] }): Promise<unknown>;
+  followUp(opts: { content: string; flags?: number }): Promise<unknown>;
+}
+
+/** The owner's note on a Reply as draft. Returns true when the modal was this feature's (handled). */
+export async function handleReplyModal(interaction: ReplyModalLike, deps: ReplyCommandDeps): Promise<boolean> {
+  if (!interaction.customId.startsWith(REPLY_TALK_PREFIX)) return false;
+  if (!isReplyOwner(interaction.user.id, deps.ownerUserId)) {
+    await interaction.reply({ content: 'Not available.', flags: EPHEMERAL });
+    return true;
+  }
+  const draft = deps.memory.peek(interaction.customId.slice(REPLY_TALK_PREFIX.length));
+  const talk = draft?.talk;
+  if (!draft || !talk) {
+    await interaction.reply({ content: DISCUSS_EXPIRED, flags: EPHEMERAL });
+    return true;
+  }
+  const note = interaction.fields.getTextInputValue(DISCUSS_INPUT_ID).trim().slice(0, DISCUSS_NOTE_MAX);
+  if (!note) {
+    await interaction.reply({ content: 'Nothing to discuss: the box was empty.', flags: EPHEMERAL });
+    return true;
+  }
+  await interaction.deferReply({ flags: EPHEMERAL });
+  try {
+    const res = await deps.generate(talk.authorName, talk.promptContent, talk.guildId, talk.context, talk.images, talk.hidden, { note, draft: draft.reply });
+    const reply = (res.text ?? '').trim();
+    const answer = (res.note ?? '').trim();
+    if (!reply) {
+      // An answer with no revision has nothing to post; the earlier card stays for the next round.
+      await interaction.editReply({ content: answer ? fit(answer) : res.modelChainExhausted ? 'No model answered just now. Press Discuss again in a moment.' : 'Nothing came back. Press Discuss again in a moment.', components: [] });
+      return true;
+    }
+    // The same public route as before (the right-click's follow-up), never the modal's.
+    const card = buildReplyCard(deps, talk, reply, res.ctx, draft.followUp);
+    deps.memory.put(card.id, { ...card.draft, originStartedAt: talk.startedAt });
+    const shown = renderReplyDraft(card.draft.text, talk.hidden);
+    const together = answer ? `${answer}\n\n${shown}` : shown;
+    // The draft is never cut to make room: a long answer follows as its own private message.
+    const fits = together.length <= DISCORD_MAX;
+    await interaction.editReply({ content: fits ? together : shown, components: replyButtons(card.id) });
+    if (!fits) {
+      try { await interaction.followUp({ content: fit(answer), flags: EPHEMERAL }); }
+      catch (err: any) { deps.log('reply discuss answer could not be shown', { error: err?.message }); }
+    }
+    deps.log('reply draft revised', { channelId: talk.channelId });
+  } catch (err: any) {
+    deps.log('reply discuss failed', { error: err?.message });
+    try {
+      await interaction.editReply({ content: 'Something went wrong. Press Discuss again in a moment.', components: [] });
+    } catch (e2: any) {
+      deps.log('reply discuss error edit failed', { error: e2?.message });
+    }
+  }
+  return true;
 }
 
 /** Returns true when the interaction was the reply command (handled), false otherwise. */
@@ -278,30 +400,10 @@ export async function handleReplyCommand(interaction: ReplyCommandLike, deps: Re
       await interaction.editReply({ content: res.modelChainExhausted ? 'No model answered just now. Right-click the message again in a moment.' : 'Nothing came back. Right-click the message again in a moment.', components: [] });
       return true;
     }
-    // The preview shows BODY_MAX characters; cap the stored post to the same, so Post publishes exactly what was shown.
-    const text = capToPreview(formatPublicReply({ authorName, content: content || '(attachment)', guildId, channelId, messageId: msg.id, reply }));
-    // What goes public is the text after the quote block; history records exactly that, not the untruncated model reply.
-    const sep = text.indexOf('\n\n');
-    const posted = sep >= 0 ? text.slice(sep + 2).trim() : reply;
-    const id = deps.newId();
-    const ctx = res.ctx;
-    const onPosted = ctx !== undefined && deps.registerPosted
-      ? (sent: unknown) => { const mid = (sent as any)?.id; if (mid) deps.registerPosted!(String(mid), ctx); }
-      : undefined;
-    // The aside history is what /followup reads: record the exchange as /aside would (owner's turn, then the draft).
-    let markPosted: (() => void) | undefined;
-    if (deps.history) {
-      try {
-        const n = context ? context.split('\n').filter((l) => l.trim()).length : 0;
-        // Only WHICH message, never its text: this slot is read later as the owner's own words, and guest text must not
-        // reach a /followup (or a Agent window session) that way (commit security review, 22 Oct). The draft carries the gist.
-        const question = `[Reply as, on ${authorName}'s message${n ? `; ${n} context lines` : ''}]`.slice(0, ASIDE_QUESTION_MAX);
-        const turn = deps.history.addTurn(channelId, { question, note: posted, proposal: posted });
-        markPosted = () => { deps.history!.markPosted(channelId, turn); };
-      } catch (err: any) { deps.log('reply history record failed', { error: err?.message }); }
-    }
-    deps.memory.put(id, { text, reply: posted, channelId, targetMessageId: msg.id, followUp: (o) => interaction.followUp(o), onPosted, markPosted }, interaction.createdTimestamp ?? undefined);
-    await interaction.editReply({ content: renderReplyDraft(text, hidden), components: replyButtons(id) });
+    const talk: ReplyTalk = { authorName, content, promptContent, guildId, channelId, targetMessageId: msg.id, context, images, hidden, startedAt: interaction.createdTimestamp ?? Date.now() };
+    const card = buildReplyCard(deps, talk, reply, res.ctx, (o) => interaction.followUp(o));
+    deps.memory.put(card.id, card.draft, interaction.createdTimestamp ?? undefined);
+    await interaction.editReply({ content: renderReplyDraft(card.draft.text, hidden), components: replyButtons(card.id) });
     deps.log('reply draft ready', { channelId });
   } catch (err: any) {
     // The interaction is already deferred; never leave it on "thinking".
@@ -321,6 +423,7 @@ export interface ReplyButtonLike {
   reply(opts: { content: string; flags: number }): Promise<unknown>;
   deferUpdate(): Promise<unknown>;
   editReply(opts: { content?: string; components?: unknown[] }): Promise<unknown>;
+  showModal?(modal: ReturnType<typeof discussModal>): Promise<unknown>;
   message?: { content?: string };
 }
 
@@ -335,16 +438,24 @@ export interface ReplyButtonDeps {
    */
   post?(channelId: string, text: string, replyToMessageId?: string): Promise<unknown | 'no-access' | null>;
   log(message: string, data?: Record<string, unknown>): void;
+  now?(): number;
 }
 
 /** Returns true when the interaction was a reply button (handled), false otherwise. */
 export async function handleReplyButton(interaction: ReplyButtonLike, deps: ReplyButtonDeps): Promise<boolean> {
   const isPost = interaction.customId.startsWith(REPLY_POST_PREFIX);
   const isDrop = interaction.customId.startsWith(REPLY_DISCARD_PREFIX);
-  if (!isPost && !isDrop) return false;
-  deps.log(`reply ${isPost ? 'post' : 'discard'} button clicked`);
+  const isTalk = interaction.customId.startsWith(REPLY_DISCUSS_PREFIX);
+  if (!isPost && !isDrop && !isTalk) return false;
+  deps.log(`reply ${isPost ? 'post' : isDrop ? 'discard' : 'discuss'} button clicked`);
   if (!isReplyOwner(interaction.user.id, deps.ownerUserId)) {
     await interaction.reply({ content: 'Not available.', flags: EPHEMERAL });
+    return true;
+  }
+  if (isTalk) {
+    // The modal must be the FIRST response. A missing draft is reported when it is submitted.
+    try { await interaction.showModal!(discussModal(`${REPLY_TALK_PREFIX}${interaction.customId.slice(REPLY_DISCUSS_PREFIX.length)}`)); }
+    catch (err: any) { deps.log('reply discuss window could not be opened', { error: err?.message }); }
     return true;
   }
   try {
@@ -391,6 +502,10 @@ async function settleReplyClick(interaction: ReplyButtonLike, deps: ReplyButtonD
       // Nothing was sent, so the draft stays usable.
       deps.memory.restore(id, draft);
       await interaction.editReply({ content: withStatus(was, "*Couldn't post here: the send failed and nothing was sent. Try the button again.*") });
+      return;
+    }
+    if (plain === 'no-access' && draft.originStartedAt !== undefined && (deps.now ?? Date.now)() - draft.originStartedAt >= REPLY_DRAFT_TTL_MS) {
+      await interaction.editReply({ content: withStatus(interaction.message?.content, `*${REPLY_EXPIRED}*`), components: [] });
       return;
     }
     // Where the bot is not a member the only public route is the command's own follow-up. For this message command Discord shows it

@@ -16,6 +16,7 @@ import { normalizeAsideTo } from './config/legacy-names.js';
 import type { Identity } from './config/identity-defaults.js';
 import { windowHidden } from './presence/window.js';
 import { Listener, cleanSessionId } from './agent-listener.js';
+import { splitForDiscord, sendParts, DISCORD_MAX, PART_MAX } from './split-message.js';
 
 export const ASIDE_POST_PREFIX = 'aside-post:';
 export const ASIDE_DEFAULT_NAME = 'aside';
@@ -30,7 +31,6 @@ export const DISCUSS_NOTE_MAX = 2000;
 export const ASIDE_DRAFT_TTL_MS = 15 * 60_000;      // a Discord interaction token lives 15 min
 export const ASIDE_HISTORY_TTL_MS = 30 * 60_000;
 export const ASIDE_HISTORY_MAX = 6;
-const DISCORD_MAX = 2000;
 export const ASIDE_QUESTION_MAX = 1500;
 const EPHEMERAL = 1 << 6;
 
@@ -418,7 +418,6 @@ export async function deliverAgentAnswer(
   if (!a) return { delivered: 'none', reason: 'no claimed ask with that id (unknown, expired, unclaimed, or already answered)' };
   const note = (answer.note ?? '').trim();
   const proposal = answer.proposal && answer.proposal.trim() ? answer.proposal.trim() : null;
-  const content = renderAside(note, proposal, a.channelName);   // already fitted to Discord's 2000
   if (deps.now() - a.createdAt < AGENT_REPLY_WINDOW_MS) {
     // Where the bot is not a member, a slash command's follow-up shows the private card as a snippet (23 Oct). Only a
     // right-click origin (Reply as / Send to) posts as a reply to the message, so that is the one route; none fresh = no Post button.
@@ -441,8 +440,10 @@ export async function deliverAgentAnswer(
     const draftId = proposal && (!noRoute || a.discussed) ? deps.newId() : null;
     if (draftId && proposal) memory.putDraft(draftId, a.channelId, proposal, origin, { agent: true, guildId: a.guildId, channelName: a.channelName }, ownTtl || noRoute);
     try {
-      const shown = noRoute ? withStatus(content, `*${NO_PUBLIC_ROUTE_HINT}*`) : content;
-      await a.followUp(draftId ? { content: shown, flags: EPHEMERAL, components: asideButtons(draftId, !noRoute) } : { content: shown, flags: EPHEMERAL });
+      const parts = renderAsideParts(note, proposal, a.channelName, noRoute ? `*${NO_PUBLIC_ROUTE_HINT}*` : undefined);
+      await sendParts(parts,
+        (content, i) => a.followUp(draftId && i === parts.length - 1 ? { content, flags: EPHEMERAL, components: asideButtons(draftId, !noRoute) } : { content, flags: EPHEMERAL }),
+        (err, i) => deps.log('a part of the private answer could not be sent', { part: i + 1, error: err?.message }));
       queue.take(id);
       memory.addTurn(a.channelId, { question: a.question, note, proposal });
       deps.log('agent window aside answered privately', { channelId: a.channelId });
@@ -453,9 +454,13 @@ export async function deliverAgentAnswer(
     }
   }
   // The DM carries no Post button: the proposal is there to copy, nothing claims it can be posted from here.
-  const dm = withStatus(content, agentLateNotice(a.channelName, Boolean(proposal)));
-  let ok = false;
-  try { ok = await deps.sendDM(dm); } catch (err: any) { deps.log('DM failed', { error: err?.message }); }
+  const dms = renderAsideParts(note, proposal, a.channelName, agentLateNotice(a.channelName, Boolean(proposal)));
+  // Every part is tried; one that does not arrive keeps the ask, so the whole answer can be sent again.
+  let ok = true;
+  for (const [i, content] of dms.entries()) {
+    try { if (!(await deps.sendDM(content))) ok = false; }
+    catch (err: any) { ok = false; deps.log('DM failed', { part: i + 1, error: err?.message }); }
+  }
   if (!ok) return { delivered: 'none', reason: 'private follow-up and DM both failed; the ask is kept, retry' };
   queue.take(id);
   memory.addTurn(a.channelId, { question: a.question, note, proposal });
@@ -534,11 +539,52 @@ export function discussModal(customId: string) {
   };
 }
 
-export function renderAside(note: string, proposal: string | null, channelName: string): string {
+const proposedHeading = (channelName: string) => `**Proposed for #${channelNameMarkdown(channelName)}:**\n>>> `;
+
+function joinAside(note: string, proposal: string | null, channelName: string): string {
   const parts: string[] = [];
   if (note) parts.push(note);
-  if (proposal) parts.push(`**Proposed for #${channelNameMarkdown(channelName)}:**\n>>> ${proposal}`);
-  return fit(parts.join('\n\n') || 'Nothing to say yet.');
+  if (proposal) parts.push(`${proposedHeading(channelName)}${proposal}`);
+  return parts.join('\n\n') || 'Nothing to say yet.';
+}
+
+/** The answer as ONE message, cut at Discord's limit. */
+export function renderAside(note: string, proposal: string | null, channelName: string): string {
+  return fit(joinAside(note, proposal, channelName));
+}
+
+/**
+ * The answer in full: one message when it fits, else the note's parts and then the proposed draft in its
+ * own message or messages. The buttons belong on the last one; `status` ends it.
+ */
+export function renderAsideParts(note: string, proposal: string | null, channelName: string, status?: string): string[] {
+  const tail = status ? `\n\n${status}` : '';
+  const whole = joinAside(note, proposal, channelName);
+  if (whole.length + tail.length <= DISCORD_MAX) return [`${whole}${tail}`];
+  const max = Math.min(PART_MAX, DISCORD_MAX - tail.length);
+  const parts = splitForDiscord(note, max);
+  if (proposal) {
+    const heading = proposedHeading(channelName);
+    splitForDiscord(proposal, max - heading.length).forEach((p, i) => parts.push(`${i === 0 ? heading : '>>> '}${p}`));
+  }
+  parts[parts.length - 1] += tail;
+  return parts;
+}
+
+/** A deferred private answer: the first part fills it, the rest follow privately, the buttons go on the last. */
+async function answerInParts(
+  interaction: Pick<AsideCommandLike, 'editReply' | 'followUp'>,
+  parts: string[],
+  components: unknown[],
+  log: (message: string, data?: Record<string, unknown>) => void,
+): Promise<void> {
+  // With no follow-up to send the rest through, one cut message is all there is.
+  const all = interaction.followUp ? parts : [fit(parts.join('\n\n'))];
+  const last = all.length - 1;
+  await sendParts(all, (content, i) => {
+    if (i === 0) return interaction.editReply({ content, components: last === 0 ? components : [] });
+    return interaction.followUp!({ content, flags: EPHEMERAL, ...(i === last && components.length ? { components } : {}) });
+  }, (err, i) => log('a part of the private answer could not be sent', { part: i + 1, error: err?.message }));
 }
 
 /**
@@ -633,16 +679,16 @@ export async function handleAsideCommand(interaction: AsideCommandLike, deps: As
     return true;
   }
   deps.memory.addTurn(channelId, { question, note: res.note, proposal: res.proposal });
-  const content = renderAside(res.note, res.proposal, channel.channelName);
+  const parts = renderAsideParts(res.note, res.proposal, channel.channelName);
   if (!res.proposal) {
-    await interaction.editReply({ content, components: [] });
+    await answerInParts(interaction, parts, [], deps.log);
     return true;
   }
   const id = deps.newId();
   deps.memory.putDraft(id, channelId, res.proposal, interaction.followUp
     ? { followUp: (o) => interaction.followUp!(o), startedAt: interaction.createdTimestamp ?? (deps.now ?? Date.now)() }
     : undefined, { agent: false, guildId: interaction.guildId ?? null, channelName: channel.channelName });
-  await interaction.editReply({ content, components: asideButtons(id) });
+  await answerInParts(interaction, parts, asideButtons(id), deps.log);
   deps.log('aside answered with a proposal', { channelId });
   return true;
 }
@@ -737,15 +783,15 @@ async function answerDiscussion(interaction: AsideModalLike, deps: AsideModalDep
     return;
   }
   deps.memory.addTurn(channelId, { question: note, note: res.note, proposal: res.proposal });
-  const content = renderAside(res.note, res.proposal, channel.channelName);
+  const parts = renderAsideParts(res.note, res.proposal, channel.channelName);
   if (!res.proposal) {
-    await interaction.editReply({ content, components: [] });
+    await answerInParts(interaction, parts, [], deps.log);
     return;
   }
   const id = deps.newId();
   // The public route stays the discussed draft's own; the modal is never one.
   deps.memory.putDraft(id, channelId, res.proposal, draft.origin, { agent: false, guildId, channelName: channel.channelName }, true);
-  await interaction.editReply({ content, components: asideButtons(id) });
+  await answerInParts(interaction, parts, asideButtons(id), deps.log);
   deps.log('aside discussion answered with a proposal', { channelId });
 }
 

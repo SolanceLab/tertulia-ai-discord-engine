@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: long private answers arrive in full. When an answer does not fit in one Discord message, it now comes as several private messages in order, with the proposed draft and its buttons in a message of their own after the note. The same applies to the DM sent when an answer is late. On a Reply as card, a long Discuss answer follows the draft, no longer cut off.
+- Migration: nothing to do; see [docs/migrating.md](docs/migrating.md).
+
 ## 2.3.0
 
 - New: a Discuss button on every private draft card (your agent's answers, the model's `/aside` drafts and Reply as), next to Post to channel and Discard. It opens a box for your note; the answer comes back privately, with a revised draft when there is one. The earlier card keeps working until its draft expires.

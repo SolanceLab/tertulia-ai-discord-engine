@@ -3,6 +3,8 @@
 import './test-env.js';
 import { DiscordClient } from './discord-client.js';
 import { ASIDE_DISCUSS_PREFIX, ASIDE_POST_PREFIX, asideCommand, withStatus, ASIDE_TALK_PREFIX, ASIDE_AGENT_TALK_PREFIX, AgentAsideQueue, InteractionChannelNames, followupCommand, isSendDeniedError, linkMentions, isNoAccessError, renderAgentTranscript, DISCUSS_EXPIRED, cleanChannelName, sendOrNoAccess, botSeesChannel, channelNameMarkdown, cleanForAgentWindow, NO_PUBLIC_ROUTE_HINT, AsideMemory, renderAside, ASIDE_DRAFT_TTL_MS, ASIDE_DISCARD_PREFIX, AGENT_REPLY_WINDOW_MS, deliverAgentAnswer, handleAsideModal, dmIsBotsOwn, interactionChannelName, handleAsideButton, handleAsideCommand, massPingReason } from './aside.js';
+import { renderAsideParts } from './aside.js';
+import { splitForDiscord } from './split-message.js';
 import { parseAside } from './presence-engine.js';
 
 let pass = 0, fail = 0;
@@ -763,6 +765,66 @@ async function run() {
     });
     for (let i = 0; i < 20 && !calls.length; i++) await new Promise((res) => setTimeout(res, 10));
     ok('discuss: the client routes a modal submit', calls[0]?.content === DISCUSS_EXPIRED);
+  }
+
+  // ── long private answers arrive whole ──
+  {
+    const words = (n: number, w = 'word') => Array.from({ length: n }, () => w).join(' ');
+    const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
+    const long = `${words(300, 'alpha')}\n\n${words(300, 'beta')}\n\n${words(600, 'gamma')}`;
+    const cut = splitForDiscord(long);
+    ok('split: every part is at most 1900 and nothing is lost or cut mid-word', cut.length > 1 && cut.every((p) => p.length <= 1900) && flat(cut.join(' ')) === flat(long));
+    ok('split: a paragraph boundary is preferred', cut[0] === words(300, 'alpha'));
+    const lines = Array.from({ length: 200 }, (_, i) => `  const value${i} = ${i};`).join('\n');
+    const fenced = splitForDiscord(`Look:\n\`\`\`js\n${lines}\n\`\`\`\nDone.`, 500);
+    ok('split: a code block is closed and reopened across parts', fenced.length > 2 && fenced.every((p) => p.length <= 500 && (p.match(/```/g) ?? []).length % 2 === 0) && fenced[1].startsWith('```js\n  const value'));
+    ok('split: one endless word is still cut to size', splitForDiscord('x'.repeat(4000)).every((p) => p.length <= 1900) && splitForDiscord('x'.repeat(4000)).join('').length === 4000);
+    ok('parts: a short answer is one message, as before', JSON.stringify(renderAsideParts('n', 'p', 'c')) === JSON.stringify([renderAside('n', 'p', 'c')]));
+
+    const m = new AsideMemory(now);
+    const c = command();
+    await handleAsideCommand(c.it, deps(m, { note: words(700), proposal: 'The draft.' }));
+    const sent = c.calls.filter((x) => x[0] === 'edit' || x[0] === 'followUp');
+    ok('long note: first fills the reply, the rest follow privately, in order', sent.length === 3 && sent[0][0] === 'edit' && sent.slice(1).every((x) => x[0] === 'followUp' && x[1].flags === 64) && flat(sent.slice(0, -1).map((x) => x[1].content).join(' ')) === words(700));
+    ok('long note: the draft has its own last message with the only buttons', sent.at(-1)[1].content === '**Proposed for #the-big-4:**\n>>> The draft.' && sent.at(-1)[1].components.length === 1 && sent.slice(0, -1).every((x) => !x[1].components?.length));
+
+    const draft = words(700, 'draft');
+    const c2 = command();
+    await handleAsideCommand(c2.it, deps(m, { note: 'n', proposal: draft }));
+    const two = c2.calls.filter((x) => x[0] === 'edit' || x[0] === 'followUp').map((x) => x[1]);
+    ok('long draft: split with the quote on each part and buttons on the last', two.length === 4 && two[0].content === 'n' && two[1].content.startsWith('**Proposed for') && two.slice(2).every((x) => x.content.startsWith('>>> draft')) && two[3].components.length === 1 && two.slice(0, 3).every((x) => !x.components?.length) && two.every((x) => x.content.length <= 2000));
+    ok('long draft: what Post sends is unchanged', m.takeDraft('draft-1')?.text === draft);
+
+    const c3 = command();
+    let n = 0;
+    (c3.it as any).followUp = async (o: any) => { c3.calls.push(['followUp', o]); if (++n === 1) throw new Error('blip'); };
+    const logs: string[] = [];
+    await handleAsideCommand(c3.it, { ...deps(m, { note: words(1000), proposal: 'p' }), log: (msg: string) => { logs.push(msg); } });
+    ok('a lost middle part is logged and the buttons still arrive', logs.includes('a part of the private answer could not be sent') && c3.calls.at(-1)[1].components?.length === 1);
+
+    const ask = (q: AgentAsideQueue, id: string, followUp: (o: any) => Promise<unknown>) => {
+      q.add({ id, channelId: 'c1', guildId: 'g1', channelName: 'room', question: 'q', transcript: '', history: [], createdAt: clock, claimedAt: null, followUp });
+      q.claim(id);
+    };
+    const q = new AgentAsideQueue(now);
+    const dms: string[] = [];
+    const dd = { now, newId: () => 'lp', sendDM: async (t: string) => { dms.push(t); return true; }, log: () => {} };
+    ask(q, 'p1', async (o) => { if (o.components) throw new Error('no'); });
+    const r = await deliverAgentAnswer(q, m, 'p1', { note: words(700), proposal: 'Copy me.' }, dd);
+    ok('a failed buttons message falls back to the DM, which splits too', r.delivered === 'dm' && dms.length > 1 && dms.every((t) => t.length <= 2000) && dms.at(-1)!.includes('>>> Copy me.') && dms.at(-1)!.includes('came here') && m.takeDraft('lp') === null);
+    ok('the DM parts keep the whole note', flat(dms.slice(0, -1).join(' ')) === words(700));
+    for (const [id, bad] of [['m1', 1], ['m2', 2]] as const) {
+      let tried = 0;
+      ask(q, id, async () => { throw new Error('no'); });
+      const lost = await deliverAgentAnswer(q, m, id, { note: words(1000), proposal: 'p' }, { ...dd, sendDM: async () => ++tried !== bad });
+      let again = 0;
+      const retry = await deliverAgentAnswer(q, m, id, { note: 'n', proposal: null }, { ...dd, sendDM: async () => { again++; return true; } });
+      ok(`a lost DM part ${bad}: the rest are tried and the ask is kept for retry`, lost.delivered === 'none' && tried > 2 && retry.delivered === 'dm' && again === 1);
+    }
+    const hinted: any[] = [];
+    ask(q, 'p2', async (o) => { hinted.push(o); });
+    await deliverAgentAnswer(q, m, 'p2', { note: 'n', proposal: words(380, 'copy') }, { ...dd, botCanPostIn: () => false });
+    ok('a long answer with a status line keeps the draft whole', flat(hinted.slice(1).map((x) => x.content.split('>>> ')[1].split('\n\n')[0]).join(' ')) === words(380, 'copy') && hinted.at(-1).content.endsWith(`*${NO_PUBLIC_ROUTE_HINT}*`) && hinted.every((x) => x.content.length <= 2000));
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);

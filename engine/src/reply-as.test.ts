@@ -419,7 +419,32 @@ async function run() {
     ok('discuss: answer and revision come together, the draft holds the revision only', revised.content.startsWith('Here is why.\n\n**Draft**') && revised.components[0].components.length === 3 && mem.peek(`t${n}`)?.reply === 'Revised.' && !mem.peek(`t${n}`)?.text.includes('Here is why.'));
     const long = modal(`${REPLY_TALK_PREFIX}${id}`);
     await handleReplyModal(long.it, { ...d, generate: async () => ({ text: 'Revised.', note: 'w'.repeat(1990) }) });
-    ok('discuss: a long answer follows privately and the draft is not cut', long.calls.find((c) => c[0] === 'edit')[1].content.startsWith('**Draft**') && long.calls.at(-1)[0] === 'followUp' && long.calls.at(-1)[1].flags === 64);
+    ok('discuss: a long answer goes first privately and the draft is not cut', long.calls.find((c) => c[0] === 'edit')[1].content.startsWith('w') && long.calls.at(-1)[0] === 'followUp' && long.calls.at(-1)[1].flags === 64 && long.calls.at(-1)[1].content.startsWith('**Draft**'));
+  }
+  // ── long private answers arrive whole ──
+  {
+    const mem = new ReplyMemory(() => clock);
+    let n = 0;
+    const d = { ...deps(mem, 'x'), newId: () => `L${++n}` };
+    await handleReplyCommand(command().it, d);
+    const words = Array.from({ length: 900 }, () => 'word').join(' ');
+    const ask = async (text: string | null, note: string = words) => {
+      const calls: any[] = [];
+      await handleReplyModal({
+        customId: `${REPLY_TALK_PREFIX}L1`, user: { id: OWEN }, fields: { getTextInputValue: () => 'why?' },
+        reply: async () => {}, deferReply: async () => {},
+        editReply: async (o: any) => { calls.push(['edit', o]); },
+        followUp: async (o: any) => { calls.push(['followUp', o]); },
+      }, { ...d, generate: async () => ({ text, note }) });
+      return calls;
+    };
+    const only = await ask(null);
+    ok('discuss: a long answer with no revision arrives whole', only.length === 3 && only.map((c) => c[1].content).join(' ') === words && only.slice(1).every((c) => c[0] === 'followUp' && c[1].flags === 64));
+    const withDraft = await ask('Revised.');
+    ok('discuss: a long answer arrives whole before the draft, buttons on the last only', withDraft.length === 4 && withDraft.at(-1)[1].content.startsWith('**Draft**') && withDraft.at(-1)[1].components.length === 1 && withDraft.slice(0, -1).every((c) => !c[1].components?.length) && withDraft.slice(1).every((c) => c[0] === 'followUp' && c[1].flags === 64) && withDraft.slice(0, -1).map((c) => c[1].content).join(' ') === words);
+    const near = Array.from({ length: 398 }, () => 'word').join(' ');   // 1989 characters
+    const split = await ask('r'.repeat(300), near);
+    ok('discuss: a note over 1900 is split when the answer takes several messages', split.length === 3 && split.every((c) => c[1].content.length <= 1900) && split.slice(0, -1).map((c) => c[1].content).join(' ') === near);
   }
   console.log(`\n${pass} passed, ${fail} failed`);
   if (fail > 0) process.exit(1);

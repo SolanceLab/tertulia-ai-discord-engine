@@ -15,6 +15,7 @@ import type { Identity } from './config/identity-defaults.js';
 import { ownerPointedImages, toMessageAttachments, describeFiles, type MessageAttachment } from './attachments.js';
 import { HIDDEN_CONTEXT_CARD_LINE } from './hidden-context.js';
 import { wasDowngradedToPrivate, withStatus, DISCUSS_INPUT_ID, discussModal, DISCUSS_EXPIRED, plainFailureReason, ASIDE_QUESTION_MAX, DISCUSS_NOTE_MAX, massPingReason } from './aside.js';
+import { splitForDiscord, sendParts, wholeOrSplit, DISCORD_MAX } from './split-message.js';
 
 export { wasDowngradedToPrivate };
 
@@ -24,7 +25,6 @@ export const REPLY_POST_PREFIX = 'reply-post:';
 export const REPLY_DISCUSS_PREFIX = 'reply-discuss:';
 export const REPLY_DRAFT_TTL_MS = 15 * 60_000;      // a Discord interaction token lives 15 min
 export const REPLY_QUOTE_MAX = 80;
-const DISCORD_MAX = 2000;
 const BODY_MAX = 1800;                               // leaves room for the draft's status lines
 export const REPLY_OUTSIDE_APPS_HINT = "If this server doesn't allow outside apps, only you will see it.";
 export const REPLY_EXPIRED = 'This draft expired; right-click the message again.';
@@ -202,7 +202,7 @@ export interface ReplyCommandLike {
   reply(opts: { content: string; flags: number }): Promise<unknown>;
   deferReply(opts: { flags: number }): Promise<unknown>;
   editReply(opts: { content: string; components?: unknown[] }): Promise<unknown>;
-  followUp(opts: { content: string; allowedMentions?: { parse: string[] } }): Promise<unknown>;
+  followUp(opts: { content: string; flags?: number; components?: unknown[]; allowedMentions?: { parse: string[] } }): Promise<unknown>;
 }
 
 export interface ReplyCommandDeps {
@@ -233,8 +233,6 @@ export interface ReplyCommandDeps {
   log(message: string, data?: Record<string, unknown>): void;
 }
 
-const fit = (s: string) => (s.length > DISCORD_MAX ? `${s.slice(0, DISCORD_MAX - 1)}…` : s);
-
 /**
  * The name people see in that server: the server nickname first. Where the bot is not a member, the
  * message's own member is empty, but Discord sends the author's member data beside the click
@@ -249,11 +247,39 @@ export function capToPreview(text: string): string {
   return text.length > BODY_MAX ? `${text.slice(0, BODY_MAX - 1)}…` : text;
 }
 
-/** What the owner sees while deciding. */
+/** What the owner sees while deciding, as one text. */
 export function renderReplyDraft(publicText: string, hidden = false): string {
+  const { draft, notes } = replyCard(publicText, hidden);
+  return `${draft}\n\n${notes}`;
+}
+
+/** The card as sent: one message when it fits, else its notes first and the draft in its own message, which takes the buttons. */
+export function renderReplyDraftParts(publicText: string, hidden = false): string[] {
+  const whole = renderReplyDraft(publicText, hidden);
+  if (whole.length <= DISCORD_MAX) return [whole];
+  const { draft, notes } = replyCard(publicText, hidden);
+  return [notes, draft];
+}
+
+function replyCard(publicText: string, hidden: boolean): { draft: string; notes: string } {
+  const draft = `**Draft** (only you see this):\n${publicText.slice(0, BODY_MAX)}`;
   // The ignore-list note is for the owner's card only; the public text never carries it.
-  const note = hidden ? `\n*${HIDDEN_CONTEXT_CARD_LINE}*` : '';
-  return fit(`**Draft** (only you see this):\n${publicText.slice(0, BODY_MAX)}\n\n*${REPLY_OUTSIDE_APPS_HINT}*${note}`);
+  const notes = `*${REPLY_OUTSIDE_APPS_HINT}*${hidden ? `\n*${HIDDEN_CONTEXT_CARD_LINE}*` : ''}`;
+  return { draft, notes };
+}
+
+/** A deferred private answer in parts: the first fills it, the rest follow privately, `components` go on the last. */
+async function answerInParts(
+  interaction: Pick<ReplyModalLike, 'editReply' | 'followUp'>,
+  parts: string[],
+  components: unknown[],
+  log: ReplyCommandDeps['log'],
+): Promise<void> {
+  const last = parts.length - 1;
+  await sendParts(parts, (content, i) => {
+    if (i === 0) return interaction.editReply({ content, components: last === 0 ? components : [] });
+    return interaction.followUp({ content, flags: EPHEMERAL, ...(i === last && components.length ? { components } : {}) });
+  }, (err, i) => log('a part of the private answer could not be sent', { part: i + 1, error: err?.message }));
 }
 
 /** A generated reply as a draft: the public text, its history entry and its audit hook. */
@@ -290,7 +316,7 @@ export interface ReplyModalLike {
   reply(opts: { content: string; flags: number }): Promise<unknown>;
   deferReply(opts: { flags: number }): Promise<unknown>;
   editReply(opts: { content: string; components?: unknown[] }): Promise<unknown>;
-  followUp(opts: { content: string; flags?: number }): Promise<unknown>;
+  followUp(opts: { content: string; flags?: number; components?: unknown[] }): Promise<unknown>;
 }
 
 /** The owner's note on a Reply as draft. Returns true when the modal was this feature's (handled). */
@@ -318,21 +344,20 @@ export async function handleReplyModal(interaction: ReplyModalLike, deps: ReplyC
     const answer = (res.note ?? '').trim();
     if (!reply) {
       // An answer with no revision has nothing to post; the earlier card stays for the next round.
-      await interaction.editReply({ content: answer ? fit(answer) : res.modelChainExhausted ? 'No model answered just now. Press Discuss again in a moment.' : 'Nothing came back. Press Discuss again in a moment.', components: [] });
+      const said = answer ? wholeOrSplit(answer)
+        : [res.modelChainExhausted ? 'No model answered just now. Press Discuss again in a moment.' : 'Nothing came back. Press Discuss again in a moment.'];
+      await answerInParts(interaction, said, [], deps.log);
       return true;
     }
     // The same public route as before (the right-click's follow-up), never the modal's.
     const card = buildReplyCard(deps, talk, reply, res.ctx, draft.followUp);
     deps.memory.put(card.id, { ...card.draft, originStartedAt: talk.startedAt });
-    const shown = renderReplyDraft(card.draft.text, talk.hidden);
-    const together = answer ? `${answer}\n\n${shown}` : shown;
-    // The draft is never cut to make room: a long answer follows as its own private message.
-    const fits = together.length <= DISCORD_MAX;
-    await interaction.editReply({ content: fits ? together : shown, components: replyButtons(card.id) });
-    if (!fits) {
-      try { await interaction.followUp({ content: fit(answer), flags: EPHEMERAL }); }
-      catch (err: any) { deps.log('reply discuss answer could not be shown', { error: err?.message }); }
-    }
+    const shown = renderReplyDraftParts(card.draft.text, talk.hidden);
+    const together = answer && shown.length === 1 ? `${answer}\n\n${shown[0]}` : null;
+    // The draft is never cut to make room: a long answer goes first, in its own private messages.
+    const parts = together !== null && together.length <= DISCORD_MAX ? [together]
+      : [...(answer ? splitForDiscord(answer) : []), ...shown];
+    await answerInParts(interaction, parts, replyButtons(card.id), deps.log);
     deps.log('reply draft revised', { channelId: talk.channelId });
   } catch (err: any) {
     deps.log('reply discuss failed', { error: err?.message });
@@ -403,7 +428,7 @@ export async function handleReplyCommand(interaction: ReplyCommandLike, deps: Re
     const talk: ReplyTalk = { authorName, content, promptContent, guildId, channelId, targetMessageId: msg.id, context, images, hidden, startedAt: interaction.createdTimestamp ?? Date.now() };
     const card = buildReplyCard(deps, talk, reply, res.ctx, (o) => interaction.followUp(o));
     deps.memory.put(card.id, card.draft, interaction.createdTimestamp ?? undefined);
-    await interaction.editReply({ content: renderReplyDraft(card.draft.text, hidden), components: replyButtons(card.id) });
+    await answerInParts(interaction, renderReplyDraftParts(card.draft.text, hidden), replyButtons(card.id), deps.log);
     deps.log('reply draft ready', { channelId });
   } catch (err: any) {
     // The interaction is already deferred; never leave it on "thinking".

@@ -18,7 +18,8 @@ import { createHttpServer } from './http-server.js';
 import { VIEW_ATTACHMENT_TOOL, VIEW_ATTACHMENT_DIRECT_ERROR, handleProxyViewAttachment } from './view-attachment.js';
 import { composeTools } from './mcp/tool-definitions.js';
 import { proxyRequest as proxyRequestWith, type ProxyConfig, handleProxyToolCall } from './mcp/proxy.js';
-import { handleDirectToolCall } from './mcp/direct.js';
+import { handleDirectToolCall, settingsStoreFor } from './mcp/direct.js';
+import { wireLiveSettings } from './hidden-people.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
@@ -26,7 +27,6 @@ import crypto from 'crypto';
 import { execSync } from 'child_process';
 import { deployConfig } from './config/deployment-config.js';
 import { resolveOwnerUserId, identity, identityVars } from './config/identity.js';
-import { LocalSettingsStore } from './seams/local-settings-store.js';
 import { personaFromEnv } from './seams/persona-provider.js';
 
 // Lock file mechanism to prevent multiple instances
@@ -432,6 +432,13 @@ async function main() {
     // Initialize memory
     await memory.initialize();
 
+    // One local settings store for the client, the tools and the settings page. Wired before login,
+    // so a hidden person is never let through while the bot starts.
+    const localStore = deployConfig.plugs.settings === 'local'
+      ? settingsStoreFor(process.env.SETTINGS_PATH || './data/settings.json')
+      : undefined;
+    if (localStore) await wireLiveSettings(discordClient, localStore);
+
     // Login to Discord
     logger.info('MCP', '🔌 Connecting to Discord...');
     await discordClient.login(DISCORD_TOKEN);
@@ -442,8 +449,7 @@ async function main() {
       // Settings page in run-on-your-own-computer mode too (public default: local settings file).
       // A Deployment setup keeps its settings in the settings service and serves the page from the cloud bot only.
       let dashboard;
-      if (deployConfig.plugs.settings === 'local') {
-        const localStore = new LocalSettingsStore();
+      if (localStore) {
         // A saved custom status shows again after a restart.
         void localStore.getCustomStatus().then((t) => { if (t) discordClient.setCustomStatus(t); }).catch(() => {});
         // The same persona provider the cloud entry builds: the page's persona section needs it (501 without).

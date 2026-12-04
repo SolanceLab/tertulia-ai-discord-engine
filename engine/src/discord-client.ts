@@ -78,7 +78,7 @@ import { reactionStore, buildReactions, normalizeReactionEmoji } from './reactio
 import type { WindowReaction } from './presence/window.js';
 import { isLinkReplyContent } from './link-reader.js';
 import type { ConsiderChannelOpts, ServerChannels, FileAttachment, MentionEvent } from './discord/helpers.js';
-import { replyParentId, newestNonBotMessageId, mentionsBot, shouldCollectContextLogMessage } from './discord/helpers.js';
+import { replyParentId, mentionsBot, shouldCollectContextLogMessage } from './discord/helpers.js';
 
 export * from './discord/helpers.js';
 
@@ -828,18 +828,13 @@ export class DiscordClient extends EventEmitter {
     });
 
     this.client.on('messageCreate', async (message) => {
-      // THE DISCORD LAYER FILTER — FIRST line of the handler,
-      // before the context collector, before every gate below. A blocked author's
-      // message does not enter this process at all.
-      // Deployment hooks (hooks.ts): an optional module may answer a direct message itself, and it runs before
-      // that gate so it can see a message the gate would drop. No module = this line does nothing.
-      // The await is skipped with no module, so the handler stays synchronous up to its first real await.
       // the bot's own posts, from every send path including cloud-server, set the per-channel clock
       if (message.author?.id && this.botUserId && message.author.id === this.botUserId) noteBotSpoke(message.channelId, message.createdTimestamp);
       // a message the hideMessage hook names never enters the process: no mention/reply path, no hook, no collector
       if (hooksCanHideMessages() && await this.ingressMessageHiddenHydrated(message)) return;
-      if (typeof getHooks().onDirectMessage === 'function' && await this.runDirectMessageHook(message) === 'handled') return;
+      // Filter ignored authors before the direct-message hook or context collector sees their content.
       if (this.ingressBlocked(message.author?.id)) return;
+      if (typeof getHooks().onDirectMessage === 'function' && await this.runDirectMessageHook(message) === 'handled') return;
 
       // ── Context-Log collector (Phase 3, §9/§9.1) ─────────────────────────
       // THE OWNER'S RULE (2026-07-18 clarification): independent rows are MY OWN
@@ -1100,6 +1095,14 @@ export class DiscordClient extends EventEmitter {
   /** Wire live presence config. Optional — leave unset and every read falls back to PRESENCE_DEFAULTS. */
   setPresenceConfig(config: PresenceConfig): void {
     this.presenceConfig = config;
+  }
+
+  getPresenceSettingsStore(): SettingsStore | undefined {
+    return this.presenceConfig?.store;
+  }
+
+  async refreshPresenceConfig(): Promise<void> {
+    await this.presenceConfig?.refresh();
   }
 
   /** Wire the Context-Log collector. Optional — leave unset and
@@ -2005,18 +2008,12 @@ export class DiscordClient extends EventEmitter {
             // to make recall silently key off the wrong message.
             // Typing while the answer is written — the bot has already decided to answer this mention.
             const reply = await this.withTypingIn(channelId, () => engine.respond(textChannel.name, window, memory, false, channelStickers, channelId, latestPendingMention.content, recallPlaceFor(textChannel.guildId)), () => !this.guestSpeechHeld());
-            // Anchor the reply to what the WORDS answer, not to what pinged me.
-            // Guest mentions are never served in real time (cloud-server only DMs
-            // The owner for them), so `latestPendingMention` can be a full sweep
-            // interval old while the text was generated from a much newer tail:
-            // right words, wrong arrow. Trigger detection/dedup above still keys
-            // off the mention. The mention is itself in `window` and non-bot, so
-            // this never resolves older than the mention — the arrow only moves
-            // forward. No tail => unthreaded, never the stale fallback. An
-            // ignored author's message is skipped exactly like the bot's own
-            // — a reply must never anchor onto someone the
-            // bot never answers.
-            const replyAnchorId = newestNonBotMessageId(window, cfg.ignored_user_ids);
+            // Anchor the reply to what the WORDS answer: the mention. respond()
+            // is given it as triggerText and told to answer it, so however much
+            // talk arrived before this sweep noticed, the arrow points there.
+            // The filter above already drops ignored authors, so it is a valid
+            // anchor.
+            const replyAnchorId = latestPendingMention.id;
             logger.info('Presence', 'Ambient direct mention response', {
               channelId,
               channelName: textChannel.name,
@@ -3309,6 +3306,21 @@ export class DiscordClient extends EventEmitter {
 
   async listMembers(serverId: string, limit: number = 100): Promise<admin.MemberEntry[] | null> {
     return admin.listMembers(this.client, serverId, limit);
+  }
+
+  /** The bot's own Discord id; null until logged in. */
+  getBotUserId(): string | null {
+    return this.botUserId;
+  }
+
+  /** A person's display name by id; null when Discord does not know it or the lookup fails. */
+  async getUserName(userId: string): Promise<string | null> {
+    try {
+      const user = await this.client.users.fetch(userId);
+      return user.globalName ?? user.username ?? null;
+    } catch {
+      return null;
+    }
   }
 
   async getUserInfo(serverId: string, userId: string): Promise<{

@@ -2,7 +2,7 @@
 
 Back to the [README](../README.md).
 
-53 tools in all.
+56 tools in all.
 
 | Tool | What it does |
 |---|---|
@@ -46,6 +46,9 @@ Back to the [README](../README.md).
 | `discord_list_stickers` | List a server's custom stickers |
 | `discord_status_read` | Read the custom status line the bot shows while you are online |
 | `discord_status_set` | Set that status line (up to 128 characters; empty means no status) |
+| `discord_hidden_list` | List the people hidden from the bot, by id and name |
+| `discord_hide_person` | Hide people from the bot's view, so it stops seeing their messages (never the bot itself or the owner) |
+| `discord_unhide_person` | Stop hiding people, so the bot sees their messages again |
 | `discord_profile_read` | Read the bot's display picture and banner links, for the account or one server |
 | `discord_profile_set` | Change the bot's display picture, banner or per-server bio from base64 or, if `PROFILE_FILES_DIR` is set, a file in that folder |
 | `discord_persona_read` | Read the bot's persona and where it comes from |

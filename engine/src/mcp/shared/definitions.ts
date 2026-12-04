@@ -1,7 +1,7 @@
 // GENERATED — edit modules/discord/mcp/definitions.ts, then run: node bot/scripts/sync-shared.mjs
 // Tertúlia — Copyright (c) 2026 House of Solance. PolyForm Noncommercial 1.0.0. Required Notice: Copyright (c) 2026 House of Solance (https://github.com/SolanceLab)
 /**
- * The 53 Discord MCP tools: one definition, two servers.
+ * The 56 Discord MCP tools: one definition, two servers.
  *
  * The cloud Worker (the claude.ai connector, mcp/worker) and the Mac stdio server
  * (bot/src/mcp-server.ts) used to keep their own copies, and they drifted: on
@@ -96,6 +96,9 @@ export const TOOL_NAMES: readonly string[] = Object.freeze([
   'discord_status_set',
   'discord_profile_read',
   'discord_profile_set',
+  'discord_hidden_list',
+  'discord_hide_person',
+  'discord_unhide_person',
 ]);
 
 /** @param z the caller's zod (v3) */
@@ -739,6 +742,32 @@ export function buildToolDefinitions(z: any): ToolDefinition[] {
         const any = ['avatar_base64', 'banner_base64', 'avatar_path', 'banner_path', 'bio'].some((k) => a[k] !== undefined);
         return any ? null : 'Give at least one of avatar, banner or bio to change.';
       },
+    },
+    {
+      name: 'discord_hidden_list',
+      description:
+        'List the people hidden from you (id and name; name is null when Discord does not know the id). You do not see messages from hidden people. The owner sees and edits the same list on the settings page.',
+      shape: {},
+      endpoint: '/api/hidden-list',
+    },
+    {
+      name: 'discord_hide_person',
+      description:
+        'Hide people from your own view, to guard your attention from someone you do not want in your context: you stop seeing their messages. Your choice to make; the owner sees the same list on the settings page. Takes effect the next time the bot reads its settings. The bot and the owner cannot be hidden.',
+      shape: {
+        user_ids: z.array(z.string()).min(1).max(25).describe('Discord user IDs to hide (1-25)'),
+        note: z.string().max(200).optional().describe('Optional note repeated in the reply only; not stored (max 200 characters)'),
+      },
+      endpoint: '/api/hide-person',
+    },
+    {
+      name: 'discord_unhide_person',
+      description:
+        'Stop hiding people, so you see their messages again. Takes effect the next time the bot reads its settings.',
+      shape: {
+        user_ids: z.array(z.string()).min(1).max(25).describe('Discord user IDs to unhide (1-25)'),
+      },
+      endpoint: '/api/unhide-person',
     },
   ];
   return defs;

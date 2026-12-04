@@ -79,10 +79,8 @@ ok('read path: a FORWARD is not a reply', toReplyReference({ reference: { messag
 ok('reply parent: a forward yields no parent id', replyParentId({ reference: { messageId: 'm1', channelId: 'c1', type: 1 } }) === undefined);
 ok('reply parent: a genuine reply yields the parent id', replyParentId({ reference: { messageId: 'm1', channelId: 'c1', type: 0 } }) === 'm1');
 
-// Anchor helper. NOTE: the 'unthreaded' case is UNREACHABLE through the sweep's
-// mention path (the triggering mention is itself a non-bot message in the
-// window, so an anchor always resolves there) — it is a defensive branch, so it
-// is pinned HERE as a unit test rather than chased through runAmbientSweep.
+// Anchor helper, pinned as unit tests. The sweep's pending-mention path no longer
+// uses it: that reply anchors on the mention itself.
 const wm = (o: Partial<WindowMessage>): WindowMessage => ({ authorId: 'u', authorName: 'n', content: 'c', isFromOwner: false, isFromMe: false, timestampMs: 0, ...o });
 ok('anchor: an empty window has no anchor -> send unthreaded', newestNonBotMessageId([]) === undefined);
 ok('anchor: a window of only my own messages has no anchor -> send unthreaded',
@@ -244,8 +242,16 @@ await (async () => {
     sweepMsg({ id: '100', authorId: 'g1', name: 'Teo', content: 'hey @bram', ts: 1000, mentionsBot: true }),
     sweepMsg({ id: '200', authorId: 'g2', name: 'Mara', content: 'newer talk', ts: 2000 }),
   ]);
-  ok('sweep: the reply threads onto the tail the words answer, not the stale ping',
-    sends.length === 1 && sends[0].replyTo === '200');
+  ok('sweep: a late answer threads onto the mention it answers, not the newer talk',
+    sends.length === 1 && sends[0].replyTo === '100');
+
+  sends = await runSweep([
+    sweepMsg({ id: '100', authorId: 'g1', name: 'Teo', content: 'hey @bram lets arm wrestle', ts: 1000, mentionsBot: true }),
+    sweepMsg({ id: '200', authorId: 'g1', name: 'Teo', content: 'newer', ts: 2000 }),
+    sweepMsg({ id: '300', authorId: 'g1', name: 'Teo', content: 'newest', ts: 3000 }),
+  ]);
+  ok('sweep: with two newer guest messages the reply-to is still the mention',
+    sends.length === 1 && sends[0].replyTo === '100');
 
   // The mention IS the tail => byte-identical to today.
   sends = await runSweep([
@@ -269,24 +275,22 @@ await (async () => {
   ok('sweep: a mention older than my own last post is dropped by the pre-existing lastBotPost gate',
     sends.length === 0);
 
-  // PINS THE ACCEPTED TRADE-OFF (the reviewer's flagged behaviour change): when
-  // OWEN speaks after a guest's ping, the guest's answer threads onto HER
-  // message. This is the explicit spec ('newest !isFromMe'), recorded as a test
-  // so it is a decision on the record, not a surprise in production.
+  // Owen speaking after a guest's ping does not move the arrow: the words still
+  // answer the guest's mention.
   sends = await runSweep([
     sweepMsg({ id: '100', authorId: 'g1', name: 'Teo', content: 'hey @bram', ts: 1000, mentionsBot: true }),
     sweepMsg({ id: '200', authorId: 'owen-1', name: 'Owen', content: 'hers', ts: 2000 }),
   ]);
-  ok("sweep: Owen's later message becomes the anchor (accepted spec trade-off)",
-    sends.length === 1 && sends[0].replyTo === '200');
+  ok("sweep: Owen's later message does not take the anchor from the mention",
+    sends.length === 1 && sends[0].replyTo === '100');
 
   // Both send sites move together: sticker attempt, then text-only retry.
   sends = await runSweep([
     sweepMsg({ id: '100', authorId: 'g1', name: 'Teo', content: 'hey @bram', ts: 1000, mentionsBot: true }),
     sweepMsg({ id: '200', authorId: 'g2', name: 'Mara', content: 'newer talk', ts: 2000 }),
   ], { stickerId: 'st-1', failStickerSend: true });
-  ok('sweep: the text-only retry uses the same fresh anchor',
-    sends.length === 2 && sends[0].replyTo === '200' && sends[1].replyTo === '200' && sends[1].stickers === undefined);
+  ok('sweep: the text-only retry uses the same mention anchor',
+    sends.length === 2 && sends[0].replyTo === '100' && sends[1].replyTo === '100' && sends[1].stickers === undefined);
 
   // @everyone never becomes a pending mention (pre-fix this sent a threaded reply).
   sends = await runSweep([
@@ -304,14 +308,13 @@ await (async () => {
   ], { ignoredUserIds: [IGNORED] });
   ok('sweep: an ignored author\'s @-mention alone produces no send', sends.length === 0);
 
-  // a non-ignored user's mention in the SAME window still produces one, and
-  // it threads onto the ignored author's later message (their words never
-  // become an anchor, but their presence in the window is otherwise untouched).
+  // a non-ignored user's mention in the SAME window still produces one, threaded
+  // onto that mention, never onto the ignored author's later message.
   sends = await runSweep([
     sweepMsg({ id: '100', authorId: 'g1', name: 'Mara', content: 'hey @bram', ts: 1000, mentionsBot: true }),
     sweepMsg({ id: '200', authorId: IGNORED, name: 'Ghost', content: 'newer talk', ts: 2000 }),
   ], { ignoredUserIds: [IGNORED] });
-  ok('sweep: a non-ignored mention still produces one send, anchored on the non-ignored newest message',
+  ok('sweep: a non-ignored mention still produces one send, anchored on the mention',
     sends.length === 1 && sends[0].replyTo === '100');
 
   // The reverse ordering — ignored mention is the NEWEST candidate — proves the
@@ -351,8 +354,8 @@ await (async () => {
     sweepMsg({ id: '100', authorId: 'g1', name: 'Teo', content: 'hey @bram', ts: 1000, mentionsBot: true }),
     sweepMsg({ id: '200', authorId: 'g2', name: 'Mara', content: 'newer talk', ts: 2000 }),
   ], { ignoredUserIds: [] });
-  ok('sweep: an explicit empty ignore list is byte-identical to the pre-existing behaviour',
-    sends.length === 1 && sends[0].replyTo === '200');
+  ok('sweep: an explicit empty ignore list anchors on the mention too',
+    sends.length === 1 && sends[0].replyTo === '100');
 })();
 
 // ── Ignore list (Owen, 2026-08-29) — messageCreate gating ───────────────

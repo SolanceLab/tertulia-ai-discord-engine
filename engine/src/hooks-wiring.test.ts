@@ -3,6 +3,7 @@
 import './test-env.js';
 import { DiscordClient } from './discord-client.js';
 import { type DirectMessage, setHooks, type HooksApi, type DirectMessageOutcome } from './hooks.js';
+import { DEFAULTS as PRESENCE_DEFAULTS } from './presence-config.js';
 
 let pass = 0, fail = 0;
 function ok(name: string, cond: boolean) {
@@ -44,6 +45,18 @@ const msg = (over: any = {}): any => ({
     seen = []; answer = 'handled';
     const { dc } = clientWith();
     ok('"handled" stops the message', (await dc.runDirectMessageHook(msg())) === 'handled');
+  }
+  {
+    seen = [];
+    const { dc } = clientWith();
+    let config = PRESENCE_DEFAULTS;
+    dc.presenceConfig = { getCached: () => config };
+    const [handleMessageCreate] = dc.client.listeners('messageCreate');
+    await handleMessageCreate(msg({ id: '56' }));
+    config = { ...config, ignored_user_ids: [GUEST] };
+    await handleMessageCreate(msg({ id: '57' }));
+    ok('messageCreate: a guest mention reaches the hook until the guest is hidden',
+      seen.length === 1 && seen[0][0].id === '56');
   }
   {
     seen = [];

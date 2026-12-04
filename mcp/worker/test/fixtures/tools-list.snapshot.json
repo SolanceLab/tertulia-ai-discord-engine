@@ -683,6 +683,40 @@
     }
   },
   {
+    "name": "discord_hidden_list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+  },
+  {
+    "name": "discord_hide_person",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "user_ids": {
+          "minItems": 1,
+          "maxItems": 25,
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Discord user IDs to hide (1-25)"
+        },
+        "note": {
+          "description": "Optional note repeated in the reply only; not stored (max 200 characters)",
+          "type": "string",
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "user_ids"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+  },
+  {
     "name": "discord_instructions_read",
     "inputSchema": {
       "type": "object",
@@ -1491,6 +1525,27 @@
         "server_id",
         "user_id",
         "duration_minutes"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+  },
+  {
+    "name": "discord_unhide_person",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "user_ids": {
+          "minItems": 1,
+          "maxItems": 25,
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Discord user IDs to unhide (1-25)"
+        }
+      },
+      "required": [
+        "user_ids"
       ],
       "$schema": "http://json-schema.org/draft-07/schema#"
     }

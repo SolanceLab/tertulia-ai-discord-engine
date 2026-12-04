@@ -53,7 +53,7 @@ export interface DashboardDeps {
 const COOKIE = 'dash';
 const COOKIE_TTL_MS = 12 * 3_600_000;
 const LOGIN_MAX = 10;
-const LIST_CAP = 500;
+export const LIST_CAP = 500;
 const STR_CAP = 2000;
 const LOGIN_WINDOW_MS = 60_000;
 
@@ -78,7 +78,7 @@ export function resolveLabels(labelOverrides: Record<string, string> = {}, store
   return out;
 }
 
-class ValidationError extends Error {}
+export class ValidationError extends Error {}
 const bad = (msg: string): never => { throw new ValidationError(msg); };
 
 function onlyKeys(o: Record<string, any>, allowed: string[], where: string) {
@@ -92,7 +92,7 @@ function str(v: unknown, where: string, max = STR_CAP, allowEmpty = true): strin
   if (!allowEmpty && !s.trim()) bad(`${where} cannot be empty`);
   return s;
 }
-function idList(v: unknown, where: string): string[] {
+export function idList(v: unknown, where: string): string[] {
   if (!Array.isArray(v)) bad(`${where} must be a list`);
   const a = v as unknown[];
   if (a.length > LIST_CAP) bad(`${where} has too many entries (max ${LIST_CAP})`);

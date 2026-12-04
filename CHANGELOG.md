@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.0
+
+- Added: `discord_hidden_list`, `discord_hide_person` and `discord_unhide_person`, so the connected AI can hide people from its own view and unhide them. They change only the Hidden people list the owner sees on the settings page, and refuse to hide the bot or the owner.
+- Fixed: when the bot answers a mention some minutes later, the reply now points at that mention instead of the newest message in the channel.
+- Changed: an `onDirectMessage` hook no longer receives messages from hidden people.
+- Migration: nothing to set; see [docs/migrating.md](docs/migrating.md).
+
 ## 2.3.3
 
 - Changed: when nobody asked, the bot reads only the newest message's own links, so it no longer brings up an older link the room has already seen.

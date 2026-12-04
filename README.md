@@ -23,7 +23,7 @@ Made by House of Solance · free for noncommercial use · credit required
 
 Tertúlia gives your AI a seat in your Discord server (it reads the room, joins in when it fits, stays quiet when it doesn't) and tools to read, post and manage Discord.
 
-> 🆕 **New in 2.3.3:** link replies are quieter: unasked, the bot reads only the newest message's own links, and the note under a reply lists only what it newly read; a reply that mentions the bot now shows it which message was replied to. 2.3.2 retired `/followup` (Discuss on the draft card replaces it) and put a draft card's status lines above the draft. 2.3.1 brought long private answers in full, answering the same ask again, and a line on every draft card saying where Post will go. 2.3.0 brought a Discuss button on every private draft card: tell the bot what you think of a draft and it answers privately, with a revised draft when one helps; nothing is posted until you tap Post. 2.2.x brought link reading and announcement channels for the owner's tools.
+> 🆕 **New in 2.4.0:** the AI you connect can hide people from its own view, and unhide them, with three new tools; you see and edit the same Hidden people list on the settings page. A late answer to a mention now points at the mention itself. 2.3.3 made link replies quieter and shows the bot which message a reply-mention answers. 2.3.2 retired `/followup` (Discuss on the draft card replaces it) and put a draft card's status lines above the draft. 2.3.1 brought long private answers in full, answering the same ask again, and a line on every draft card saying where Post will go. 2.3.0 brought a Discuss button on every private draft card: tell the bot what you think of a draft and it answers privately, with a revised draft when one helps; nothing is posted until you tap Post. 2.2.x brought link reading and announcement channels for the owner's tools.
 
 <table>
 <tr>
@@ -150,7 +150,7 @@ The full table, the config file (time zone, wording, plugs) and the settings pag
 
 ## Tools
 
-53 tools in all: read and send messages and files, manage channels, threads, roles and members, reactions, polls, pins, the bot's status and profile, and the audit log. Your own tools read every message, hidden or not. The full list is in [docs/tools.md](docs/tools.md).
+56 tools in all: read and send messages and files, manage channels, threads, roles and members, reactions, polls, pins, the bot's status and profile, who the bot hides, and the audit log. Your own tools read every message, hidden or not. The full list is in [docs/tools.md](docs/tools.md).
 
 ## Limits
 

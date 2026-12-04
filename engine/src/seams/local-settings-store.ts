@@ -290,6 +290,13 @@ export class LocalSettingsStore implements SettingsStore {
     await this.update((s) => { s.custom_status = text; });
   }
 
+  // --- hidden people ---------------------------------------------------------------------------
+
+  /** Change only the ignore list, under the store lock. If `derive` throws, nothing is written. */
+  async updateIgnoredUserIds(derive: (current: string[]) => string[]): Promise<void> {
+    await this.update((s) => { s.ignored_user_ids = derive([...s.ignored_user_ids]); });
+  }
+
   // --- persona + extra instructions, with a recorded history ----------------------------------
 
   /** The page-held persona fields (the PERSONA=page source reads this on every prompt). */

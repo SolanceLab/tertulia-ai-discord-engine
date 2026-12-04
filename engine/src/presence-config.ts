@@ -302,6 +302,14 @@ export function parseQuietHoursStickers(raw: any): Record<'1' | '2' | '3', strin
   return out;
 }
 
+/** Presence stores return the Discord record directly or under a discord key. */
+export function unwrapPresenceConfig(body: unknown): Record<string, unknown> | undefined {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return undefined;
+  const record = 'discord' in body ? body.discord : body;
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return undefined;
+  return record as Record<string, unknown>;
+}
+
 export function parseConfig(rawIn: any): DiscordConfig {
   const raw = normalizeLegacy(rawIn);
   const r = (raw && typeof raw === 'object') ? raw : {};
@@ -343,7 +351,7 @@ export class PresenceConfig {
   private readonly now: () => number;
   private readonly ttlMs: number;
 
-  private readonly store: SettingsStore;
+  readonly store: SettingsStore;
 
   // shortcut: apiBase and token only reach the default store (the local file, or a test gateway); the engine always passes `store`. Drop both arguments at the next major version.
   constructor(apiBase: string, token: string, opts: { now?: () => number; ttlMs?: number; store?: SettingsStore } = {}) {
@@ -414,8 +422,7 @@ export class PresenceConfig {
     try {
       const res = await this.store.getPresenceConfig(controller.signal);
       if (!res.ok) throw new Error(`status ${res.status}`);
-      const body: any = await res.json();
-      return parseConfig(body?.discord); // clamps every field; bad values → defaults
+      return parseConfig(unwrapPresenceConfig(await res.json())); // clamps every field; bad values → defaults
     } finally {
       clearTimeout(t);
     }

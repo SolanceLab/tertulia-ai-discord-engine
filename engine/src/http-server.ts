@@ -20,6 +20,7 @@ import { isImageAttachment, toMessageAttachments, safeFilename } from './attachm
 import { isAgentConnected } from './agent-presence.js';
 import { type DashboardDeps, createDashboardRouter } from './dashboard/routes.js';
 import { setStatus, readStatus, StatusEditError } from './status-edit.js';
+import { listHidden, unhidePeople, HiddenPeopleError, hidePeople } from './hidden-people.js';
 import { PROFILE_BODY_LIMIT_BYTES, setProfile, readProfile, ProfileEditError } from './profile-edit.js';
 import { identity } from './config/identity.js';
 import { updatePersona, readInstructions, readPersona, PersonaEditError, updateInstructions } from './persona-edit.js';
@@ -1153,6 +1154,43 @@ export function createHttpServer(
       if (text === undefined) throw new StatusEditError(400, 'send text (empty to go back to the default)');
       res.json(await setStatus(dashboard.settingsStore, text, identity.custom_status, (t) => discordClient.setCustomStatus?.(t)));
     } catch (err) { statusFailed(res, err); }
+  });
+
+  // --- Hidden people (the companion's tools; same auth) ---
+
+  const hiddenFailed = (res: Response, err: unknown) => {
+    if (err instanceof HiddenPeopleError) { res.status(err.status).json({ error: err.message }); return; }
+    logger.error('HTTP', 'hidden people request failed', { error: String((err as any)?.name || 'Error') });
+    res.status(500).json({ error: 'hidden people request failed' });
+  };
+  const hiddenStore = () => {
+    const store = dashboard?.settingsStore ?? discordClient.getPresenceSettingsStore();
+    if (!store) throw new HiddenPeopleError(501, 'settings are managed outside this bot for this setup');
+    return store;
+  };
+
+  app.post('/api/hidden-list', async (_req: Request, res: Response) => {
+    try {
+      res.json(await listHidden(hiddenStore(), (id) => discordClient.getUserName(id)));
+    } catch (err) { hiddenFailed(res, err); }
+  });
+
+  app.post('/api/hide-person', async (req: Request, res: Response) => {
+    try {
+      const { user_ids, note } = req.body ?? {};
+      const result = await hidePeople(hiddenStore(), user_ids, discordClient.getBotUserId(), note);
+      await discordClient.refreshPresenceConfig();
+      res.json(result);
+    } catch (err) { hiddenFailed(res, err); }
+  });
+
+  app.post('/api/unhide-person', async (req: Request, res: Response) => {
+    try {
+      const { user_ids } = req.body ?? {};
+      const result = await unhidePeople(hiddenStore(), user_ids);
+      await discordClient.refreshPresenceConfig();
+      res.json(result);
+    } catch (err) { hiddenFailed(res, err); }
   });
 
   // --- Display picture, banner and server bio (the companion's tools; same auth) ---

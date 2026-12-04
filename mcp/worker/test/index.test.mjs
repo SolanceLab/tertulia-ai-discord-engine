@@ -21,10 +21,10 @@ test("initialize answers", async () => {
   assert.ok((await r.json()).result.serverInfo);
 });
 
-test("tools/list without a prior initialize lists all 53 tools", async () => {
+test("tools/list without a prior initialize lists all 56 tools", async () => {
   const r = await call({ jsonrpc: "2.0", id: 2, method: "tools/list" });
   assert.equal(r.status, 200);
-  assert.equal((await r.json()).result.tools.length, 53);
+  assert.equal((await r.json()).result.tools.length, 56);
 });
 
 test("tools/call reaches the bot, twice in a row (no transport reuse)", async () => {

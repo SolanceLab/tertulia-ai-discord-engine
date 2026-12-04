@@ -68,9 +68,8 @@ export function mentionsBot(mentions: MentionLookup, botUserId: string | null): 
  *  `undefined` (send unthreaded) rather than any stale fallback. Windows on
  *  this path are sorted oldest-first, so the last match is the newest.
  *
- *  BOUND (verified): on the ambient-mention path the triggering mention is
- *  itself in the window and is non-bot, so this can never resolve OLDER than
- *  the mention — the anchor only ever moves forward, never backward.
+ *  Not used for pending mentions: there the words answer the mention, so the
+ *  sweep anchors on the mention itself.
  *
  *  `ignored` — an ignored author's message is skipped
  *  exactly like the bot's own: a reply must never anchor onto someone the

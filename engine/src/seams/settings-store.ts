@@ -27,6 +27,8 @@ export interface SettingsStore {
    * the settings service store does not, and the page then reports that settings are managed elsewhere.
    */
   getDocument?(): Promise<EditableSettings>;
+  /** Optional: change only the ignore list (hidden people). Without it, updateDocument is used. */
+  updateIgnoredUserIds?(derive: (current: string[]) => string[]): Promise<void>;
   /** Optional: the linked away calendar (local store only; the deployment layer has Routines instead). Views never carry the address. */
   getAwayCalendar?(): Promise<import('./local-settings-store.js').AwayCalendarView>;
   setAwayCalendar?(url: string | null): Promise<import('./local-settings-store.js').AwayCalendarView>;

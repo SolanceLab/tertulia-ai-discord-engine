@@ -11,6 +11,7 @@ import { personaFromEnv } from '../seams/persona-provider.js';
 import { mapMessagesForApi } from '../discord/message-api.js';
 import { ToolRefusal } from '../role-admin.js';
 import { setStatus, readStatus, StatusEditError } from '../status-edit.js';
+import { listHidden, unhidePeople, HiddenPeopleError, hidePeople } from '../hidden-people.js';
 import { readConfinedFile, setProfile, readProfile, withLocalImages, ProfileEditError } from '../profile-edit.js';
 import { bodyFor } from './shared/definitions.js';
 import { personaToolsReachable, updatePersona, readInstructions, readPersona, PersonaEditError, updateInstructions } from '../persona-edit.js';
@@ -21,7 +22,7 @@ import { personaToolsReachable, updatePersona, readInstructions, readPersona, Pe
 // two quick agent edits through separate instances could read the same snapshot and the later write
 // would drop the earlier change and its history entry (Codex, 16 Oct).
 const settingsStores = new Map<string, LocalSettingsStore>();
-function settingsStoreFor(path: string): LocalSettingsStore {
+export function settingsStoreFor(path: string): LocalSettingsStore {
   let s = settingsStores.get(path);
   if (!s) { s = new LocalSettingsStore(path); settingsStores.set(path, s); }
   return s;
@@ -1136,6 +1137,26 @@ Roles: ${roles}`;
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
       } catch (err) {
         const msg = err instanceof StatusEditError ? err.message : 'status request failed';
+        return { content: [{ type: 'text', text: msg }], isError: true };
+      }
+    }
+
+    // Hidden people: only the ignore list in the local settings file changes.
+    case 'discord_hidden_list':
+    case 'discord_hide_person':
+    case 'discord_unhide_person': {
+      if (deployConfig.plugs.settings !== 'local') {
+        return { content: [{ type: 'text', text: 'Hidden people tools are not available with this configuration: the list is not held in the local settings here.' }], isError: true };
+      }
+      const store = settingsStoreFor(process.env.SETTINGS_PATH || './data/settings.json');
+      try {
+        const result = name === 'discord_hidden_list' ? await listHidden(store, (id) => discordClient.getUserName(id))
+          : name === 'discord_hide_person' ? await hidePeople(store, args?.user_ids, discordClient.getBotUserId(), args?.note)
+          : await unhidePeople(store, args?.user_ids);
+        if (name !== 'discord_hidden_list') await discordClient.refreshPresenceConfig();
+        return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+      } catch (err) {
+        const msg = err instanceof HiddenPeopleError ? err.message : 'hidden people request failed';
         return { content: [{ type: 'text', text: msg }], isError: true };
       }
     }

@@ -83,10 +83,12 @@ ok('block: nothing to add gives an empty string', buildContextBlock({ targetId: 
     targetId: 't0',
     before: [cm('b1', 'Mara', 'kept'), cm('b2', 'Muted', 'ignored words', MUTED), cm('t0', 'Mara', 'the clicked message')],
     chain: cm('r1', 'Muted', 'ignored chain', MUTED),
-    tagged: [cm('g1', 'Muted', 'ignored tag', MUTED)],
+    after: [cm('a1', 'Muted', 'ignored after', MUTED)],
+    tagged: [cm('g1', 'Muted', 'picked by the owner', MUTED)],
     ignored: [MUTED],
   });
-  ok('block: ignored authors are stripped from before, the chain and the tags', block.includes('kept') && !/ignored|Muted/.test(block));
+  ok('block: ignored authors are stripped from before, after and the chain', block.includes('kept') && !/ignored/.test(block));
+  ok("block: an ignored author's message the owner tagged stays", block.includes('- Muted: picked by the owner'));
   ok('block: the clicked message does not repeat', !block.includes('the clicked message'));
   ok('block: only ignored context leaves nothing at all', buildContextBlock({ targetId: 't0', before: [cm('b2', 'Muted', 'x', MUTED)], ignored: [MUTED] }) === '');
 }
@@ -221,8 +223,14 @@ async function run() {
     await handleContextCommand(empty.it, dd(tags));
     ok('add: a message with no text is refused privately', /no text/.test(empty.calls[0].content) && tags.count(OWEN, C) === 0);
     const muted = cmd({ authorId: MUTED });
-    await handleContextCommand(muted.it, dd(tags, [MUTED]));
-    ok('add: a muted author is not stored', /muted/.test(muted.calls[0].content) && tags.count(OWEN, C) === 0);
+    const mutedTags = new ContextTags();
+    await handleContextCommand(muted.it, dd(mutedTags, [MUTED]));
+    ok("add: an ignored author's message is tagged", muted.calls[0].content === 'Added (1 tagged)' && mutedTags.count(OWEN, C) === 1);
+    const block = await collectReplyContext(readers({ tags: mutedTags, ignored: () => [MUTED], canRead: async () => false, readReferenced: async () => null }), { target: { id: 'other' }, channelId: C, ownerUserId: OWEN });
+    ok('add: and it appears in the context block', block.includes('Mara Nick: the place changed'));
+    const stranger = cmd({ user: '999', authorId: MUTED });
+    await handleContextCommand(stranger.it, dd(mutedTags, [MUTED]));
+    ok('add: anyone else is still refused for an ignored author', stranger.calls[0].content === 'Not available.' && mutedTags.count('999', C) === 0);
     const none = cmd({ target: false });
     await handleContextCommand(none.it, dd(tags));
     ok('add: no readable message is told so', /couldn't read/.test(none.calls[0].content));
@@ -289,16 +297,17 @@ async function run() {
   }
 
   {
-    // hideMessage hook: a message the hook names never reaches the model, on every path
+    // hideMessage hook: a message it names is dropped from what is gathered, never from the owner's own picks
     const hm = (id: string): ContextMessage => ({ id, authorId: '5', authorName: 'Mara', content: `secret ${id}`, hiddenByHook: true });
     const vis = (id: string): ContextMessage => ({ id, authorId: '5', authorName: 'Mara', content: `shown ${id}` });
     const block = buildContextBlock({ targetId: 't', before: [hm('1'), vis('2')], after: [hm('3'), vis('4')], chain: hm('5'), tagged: [hm('6'), vis('7')] });
-    ok('hook-hidden: tagged, reply-chain, before and after are all dropped', !block.includes('secret') && ['2', '4', '7'].every((i) => block.includes(`shown ${i}`)));
+    ok('hook-hidden: reply-chain, before and after are dropped', !['1', '3', '5'].some((i) => block.includes(`secret ${i}`)) && ['2', '4', '7'].every((i) => block.includes(`shown ${i}`)));
+    ok('hook-hidden: a tagged one stays', block.includes('secret 6'));
     ok('hook-hidden: counted as hidden like an ignored author', countHiddenContext({ targetId: 't', before: [hm('1')], chain: hm('5') }) === 2);
     const tags = new ContextTags();
     const { it, calls } = cmd();
     await handleContextCommand(it, { ...dd(tags), hideMessage: () => true });
-    ok('hook-hidden: the Add-to-context command refuses and stores nothing', /muted/.test(calls[0].content) && tags.count(OWEN, C) === 0);
+    ok('hook-hidden: the Add-to-context command still tags it', calls[0].content === 'Added (1 tagged)' && tags.count(OWEN, C) === 1);
     const seen2 = cmd();
     await handleContextCommand(seen2.it, { ...dd(tags), hideMessage: () => false });
     ok('hook-hidden: a hook that hides nothing changes nothing', seen2.calls[0].content === 'Added (1 tagged)');

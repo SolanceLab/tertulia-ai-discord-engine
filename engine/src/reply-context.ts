@@ -7,7 +7,7 @@
  *   2. the message it replies to (one step), everywhere, because Discord sends it with the click;
  *   3. messages the owner tagged with the "Add to <bot>'s context" command (per owner, per channel,
  *      at most 20, 30 minutes each, cleared when used).
- * Ignored users are stripped from all three. Everything here is pure or takes its Discord reads as
+ * Ignored users are stripped from 1 and 2; what the owner tagged herself is kept. Everything here is pure or takes its Discord reads as
  * dependencies, so the assembly is tested without Discord.
  */
 import type { Identity } from './config/identity-defaults.js';
@@ -108,20 +108,20 @@ export interface ContextParts {
   after?: ContextMessage[];
   chain?: ContextMessage | null;
   tagged?: ContextMessage[];
-  /** Ignored user ids: their messages are removed from every part. */
+  /** Ignored user ids: their messages are removed from every part except `tagged` (the owner's own picks). */
   ignored?: string[];
   ownerName?: string;
 }
 
 /**
- * The context block for the prompt, or '' when there is none. Ignored users stripped; a message shows
+ * The context block for the prompt, or '' when there is none. Ignored users stripped, except in the owner's tags; a message shows
  * once (tagged beats the reply chain beats before/after); the clicked message itself never repeats.
  */
 export function buildContextBlock(p: ContextParts, blockMax = CONTEXT_BLOCK_MAX): string {
   return assembleContext(p, blockMax).block;
 }
 
-/** How many messages the parts lose to the ignore list (surrounding, reply chain, tags). */
+/** How many messages the parts lose to the ignore list (surrounding and reply chain; tags are never dropped). */
 export function countHiddenContext(p: ContextParts): number {
   return assembleContext(p).hidden;
 }
@@ -131,18 +131,18 @@ function assembleContext(p: ContextParts, blockMax = CONTEXT_BLOCK_MAX): { block
   const ignored = p.ignored ?? [];
   const seen = new Set<string>([p.targetId]);
   const hiddenIds = new Set<string>();             // messages dropped because their author is ignored (each counted once)
-  const take = (list: ContextMessage[] | undefined): ContextMessage[] => {
+  const take = (list: ContextMessage[] | undefined, ownerPicked = false): ContextMessage[] => {
     const out: ContextMessage[] = [];
     for (const m of list ?? []) {
       if (!m || !m.id || seen.has(m.id)) continue;
-      if (m.hiddenByHook || isIgnoredAuthor(m.authorId, ignored)) { hiddenIds.add(m.id); continue; }
+      if (!ownerPicked && (m.hiddenByHook || isIgnoredAuthor(m.authorId, ignored))) { hiddenIds.add(m.id); continue; }
       if (!String(m.content ?? '').trim() && !hasAttachments(m)) continue;
       seen.add(m.id);
       out.push(m);
     }
     return out;
   };
-  const tagged = take(p.tagged);
+  const tagged = take(p.tagged, true);
   const chain = take(p.chain ? [p.chain] : []);
   const before = take(p.before);
   const after = take(p.after);
@@ -225,7 +225,7 @@ export interface ContextCommandDeps {
   ownerUserId: string | null;
   tags: ContextTags;
   ignored(): string[];
-  /** True when the hideMessage hook names this Discord message (called once, on the clicked message). Absent = no hook. */
+  /** Not consulted: the owner's own pick is added whoever wrote it. Kept so hosts that pass it still type-check. */
   hideMessage?(msg: unknown): boolean;
   /** Where the right-click is remembered, so a later /followup in this channel posts as a reply to this message. */
   history?: { noteOrigin?(channelId: string, origin: { followUp(opts: { content: string; allowedMentions?: { parse: string[] } }): Promise<unknown>; startedAt: number; targetMessageId: string; targetAuthorName: string }): void };
@@ -255,10 +255,6 @@ export async function handleContextCommand(interaction: ReplyCommandLike, deps: 
     return true;
   }
   const authorId = msg.author?.id ?? null;
-  if (isIgnoredAuthor(authorId, deps.ignored()) || deps.hideMessage?.(msg) === true) {
-    await interaction.reply({ content: 'Not added: that author is muted.', flags: EPHEMERAL });
-    return true;
-  }
   const resolvedMember = authorId ? interaction.options?.resolved?.members?.get?.(authorId) ?? null : null;
   const guildId = interaction.guildId ?? msg.guildId ?? null;
   const authorName = displayNameOf(msg, resolvedMember);

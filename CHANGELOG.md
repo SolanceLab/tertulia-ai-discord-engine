@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Changed: "Send to" and "Add to context" now work on any message you pick, including one from a hidden person. Messages gathered around it are still filtered.
+- Migration: nothing to set; see [docs/migrating.md](docs/migrating.md).
+
 ## 2.4.0
 
 - Added: `discord_hidden_list`, `discord_hide_person` and `discord_unhide_person`, so the connected AI can hide people from its own view and unhide them. They change only the Hidden people list the owner sees on the settings page, and refuse to hide the bot or the owner.

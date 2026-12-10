@@ -11,7 +11,6 @@
  * Owner-pointed attachments (images and files) travel with the message; nothing the bot took in on its own does.
  */
 import { identity } from './config/identity.js';
-import { isIgnoredAuthor } from './presence-config.js';
 import type { Identity } from './config/identity-defaults.js';
 import { AGENT_OFF_NOTICE, type AgentAsideQueue, agentDestination, cleanChannelName, cleanForAgentWindow, type AsideMemory, type ChannelNameSource, interactionChannelName } from './aside.js';
 import { toAgentAttachments, toMessageAttachments, describeFiles, type MessageAttachment } from './attachments.js';
@@ -38,7 +37,7 @@ export interface SendCommandDeps {
   /** Channel names from raw interaction payloads (discord-client); absent = cache only. */
   rawChannelNames?: ChannelNameSource;
   ignored(): string[];
-  /** True when the hideMessage hook names the clicked message (called once). Absent = no hook. */
+  /** Not consulted: the owner's own pick is sent whoever wrote it. Kept so hosts that pass it still type-check. */
   hideMessage?(msg: unknown): boolean;
   newId(): string;
   log(message: string, data?: Record<string, unknown>): void;
@@ -82,10 +81,6 @@ export async function handleSendCommand(interaction: ReplyCommandLike, deps: Sen
     return true;
   }
   const authorId = msg.author?.id ?? null;
-  if (isIgnoredAuthor(authorId, deps.ignored()) || deps.hideMessage?.(msg) === true) {
-    await interaction.reply({ content: 'Not sent: that author is muted.', flags: EPHEMERAL });
-    return true;
-  }
   await interaction.deferReply({ flags: EPHEMERAL });
   try {
     if (deps.agentEnabled && !(await deps.agentEnabled())) {

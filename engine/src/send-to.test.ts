@@ -100,9 +100,13 @@ async function run() {
     const none = command();
     await handleSendCommand(none.it, deps(q, { ownerUserId: null }));
     ok('owner only: no owner configured refuses everyone', none.calls[0][1].content === 'Not available.' && q.pending().length === 0);
+    const mq = new AgentAsideQueue(now);
     const muted = command({ authorId: MUTED });
-    await handleSendCommand(muted.it, deps(q, { ignored: () => [MUTED] }));
-    ok('a muted author is not sent', /muted/.test(muted.calls[0][1].content) && q.pending().length === 0);
+    await handleSendCommand(muted.it, deps(mq, { ignored: () => [MUTED] }));
+    ok("an ignored author's message is sent when the owner picks it", mq.pending().length === 1 && mq.pending()[0].send?.message_id === M);
+    const stranger = command({ user: '999', authorId: MUTED });
+    await handleSendCommand(stranger.it, deps(q, { ignored: () => [MUTED] }));
+    ok('anyone else is still refused for an ignored author', stranger.calls[0][1].content === 'Not available.' && q.pending().length === 0);
     const off = command();
     await handleSendCommand(off.it, deps(q, { agentEnabled: () => false }));
     ok('the agent switch off: told privately, nothing queued', /agent is off/.test(off.calls.at(-1)[1].content) && q.pending().length === 0);
@@ -250,11 +254,11 @@ async function run() {
     ok('chname: fetch only still works', q.pending()[0].channel_name === 'meet');
   }
 
-  // ── hideMessage on the clicked target (Send to and Reply as) ──
+  // ── hideMessage on the clicked target (Send to passes it, Reply as does not) ──
   {
-    const q = new AgentAsideQueue(now); const c = command(); let asked = 0;
-    await handleSendCommand(c.it, deps(q, { hideMessage: () => { asked++; return true; } }));
-    ok('hideMessage: send refuses a hidden target, nothing queued, no defer', q.pending().length === 0 && asked === 1 && !c.calls.some((x) => x[0] === 'defer'));
+    const q = new AgentAsideQueue(now);
+    await handleSendCommand(command().it, deps(q, { hideMessage: () => true }));
+    ok("hideMessage: send still sends the owner's pick", q.pending().length === 1);
     const q2 = new AgentAsideQueue(now);
     await handleSendCommand(command().it, deps(q2, { hideMessage: () => false }));
     ok('hideMessage: send carries on when the hook says no', q2.pending().length === 1);

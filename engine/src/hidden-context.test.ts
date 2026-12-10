@@ -25,7 +25,7 @@ const hid = (id: string) => cm(id, MUTED, 'Muted', `hidden ${id}`);
 ok('count: nothing ignored is 0', countHiddenContext({ targetId: 't', before: [seen('1')], ignored: [MUTED] }) === 0);
 ok('count: surrounding messages', countHiddenContext({ targetId: 't', before: [hid('1'), seen('2')], after: [hid('3')], ignored: [MUTED] }) === 2);
 ok('count: the message the clicked one replies to', countHiddenContext({ targetId: 't', chain: hid('1'), ignored: [MUTED] }) === 1);
-ok('count: tagged messages', countHiddenContext({ targetId: 't', tagged: [hid('1'), hid('2'), seen('3')], ignored: [MUTED] }) === 2);
+ok("count: the owner's tagged messages are not hidden", countHiddenContext({ targetId: 't', tagged: [hid('1'), hid('2'), seen('3')], ignored: [MUTED] }) === 0);
 ok('count: one hidden message seen twice counts once', countHiddenContext({ targetId: 't', chain: hid('1'), before: [hid('1')], ignored: [MUTED] }) === 1);
 ok('count: with no ignore list it is 0', countHiddenContext({ targetId: 't', chain: hid('1') }) === 0);
 ok('block: the hidden message never appears in the block', !buildContextBlock({ targetId: 't', before: [hid('1'), seen('2')], ignored: [MUTED] }).includes('hidden'));

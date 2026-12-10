@@ -27,6 +27,8 @@ A test (`engine/src/migrating-doc.test.ts`) fails the build when a name the engi
 
 Nothing you set stops working.
 
+New in 2.4.1, nothing to set: "Send to" and "Add to context" are the owner's own picks, so they now go through whoever wrote the message, including a hidden person. Hidden people are still left out of the messages gathered around it (before, after, the reply chain) and out of everything the bot takes in by itself.
+
 New in 2.4.0, nothing to set: three tools, `discord_hidden_list`, `discord_hide_person` and `discord_unhide_person`, let the connected AI change the Hidden people list itself. They write the same list as the settings page, through the same settings store, and change nothing else; they refuse to hide the bot or the owner. Where the list is not held by this bot (direct mode with settings outside the local file), they say so and change nothing. An `onDirectMessage` hook no longer sees messages from hidden people. A reply to a mention found by the background sweep now points at that mention, not at the newest message.
 
 New in 2.3.3, nothing to set: link replies are quieter. When nobody asked, the bot reads only the newest message's own links, never older links in the window, so it does not announce what the room has already seen. A direct question still reads links from earlier messages. The note under a reply lists only links read for it; a reading reused from earlier gets one short line, and links beyond the limit are no longer counted out loud. When someone replies to a message and mentions the bot, the bot now sees the start of the message they replied to (when it is among the recent messages), so it no longer guesses which one they meant.

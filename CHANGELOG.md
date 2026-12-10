@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.4.1
 
 - Changed: "Send to" and "Add to context" now work on any message you pick, including one from a hidden person. Messages gathered around it are still filtered.
 - Migration: nothing to set; see [docs/migrating.md](docs/migrating.md).

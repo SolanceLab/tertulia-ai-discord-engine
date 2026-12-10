@@ -27,6 +27,8 @@ A test (`engine/src/migrating-doc.test.ts`) fails the build when a name the engi
 
 Nothing you set stops working.
 
+New in 2.4.2, nothing to set: link replies now carry the persona. The bot puts its own persona in the prompt, and a custom model provider is now asked for its identity text on link replies too (the same flag as an ordinary reply). Private notes, recall and stickers still stay out of any request that carries web content.
+
 New in 2.4.1, nothing to set: "Send to" and "Add to context" are the owner's own picks, so they now go through whoever wrote the message, including a hidden person. Hidden people are still left out of the messages gathered around it (before, after, the reply chain) and out of everything the bot takes in by itself.
 
 New in 2.4.0, nothing to set: three tools, `discord_hidden_list`, `discord_hide_person` and `discord_unhide_person`, let the connected AI change the Hidden people list itself. They write the same list as the settings page, through the same settings store, and change nothing else; they refuse to hide the bot or the owner. Where the list is not held by this bot (direct mode with settings outside the local file), they say so and change nothing. An `onDirectMessage` hook no longer sees messages from hidden people. A reply to a mention found by the background sweep now points at that mention, not at the newest message.

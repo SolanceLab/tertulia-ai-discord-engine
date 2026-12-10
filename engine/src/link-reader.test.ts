@@ -241,7 +241,8 @@ async function run() {
     const { out, seen, calls } = await reply({ step: 'reply_only', link_reading: true });
     ok('the model gets the fetched text in the marked block', calls === 1 && seen.user.includes('UNTRUSTED WEB CONTENT') && seen.user.includes('FETCHED-WORDS'));
     ok('fetched text is not in the system prompt', !seen.system.includes('FETCHED-WORDS'));
-    ok('no recall, no prepare, no identity request', seen.prepared === 0 && seen.recall === undefined && seen.identity === false);
+    ok('the persona leads the system prompt, not the user turn', seen.system.startsWith('PERSONA') && !seen.user.includes('PERSONA'));
+    ok('no recall, no prepare; identity asked of the provider', seen.prepared === 0 && seen.recall === undefined && seen.identity === true);
     ok('no stored notes', !/PRIVATE-/.test(seen.system + seen.user));
     ok('a link reply hands nothing to the context log', out.ctx === undefined);
     ok('the reply carries the note of what was read', out.linkReply === true && out.text.startsWith('It is a page.') && out.text.includes('Read: page text'));
@@ -304,12 +305,12 @@ async function run() {
     const config = () => ({ ...DEFAULTS, servers: { [GUILD]: server } });
     const engine = new PresenceEngine('http://model-service.test', 'dummy', 'PERSONA', Date.now, undefined, undefined, undefined, { get: async () => config(), getCached: config } as any);
     engine.setLinkReader(new LinkReader({ resolver: publicDns, transport: f.transport }));
-    let user = '', recall: unknown, identity: unknown;
+    let system = '', user = '', recall: unknown, identity: unknown;
     engine.setModelProvider({
       prepare: async (system: string) => ({ systemPrompt: system, memoryNodes: [] }),
-      complete: async (_t: unknown, system: string, content: string, _m: number, r?: unknown, i?: boolean) => {
-        user = content; recall = r; identity = i;
-        return { ok: true, text: 'Noted.', systemPrompt: system };
+      complete: async (_t: unknown, prompt: string, content: string, _m: number, r?: unknown, i?: boolean) => {
+        system = prompt; user = content; recall = r; identity = i;
+        return { ok: true, text: 'Noted.', systemPrompt: prompt };
       },
       postComplete: async () => new Response('{}'),
     } as any);
@@ -320,7 +321,8 @@ async function run() {
     const first = await ask("what's that page?");
     ok('a reply reads a link from earlier in the window', f.calls.length === 1 && user.includes('FETCHED-WORDS') && first.linkReply === true);
     const follow = await ask('what else does it say?');
-    ok('a later reply carries the stored reading under the same rules', f.calls.length === 1 && user.includes('FETCHED-WORDS') && user.includes('Read earlier at') && user.includes('see https://one.example/page') && recall === undefined && identity === false && follow.ctx === undefined);
+    ok('a later reply carries the stored reading under the same rules', f.calls.length === 1 && user.includes('FETCHED-WORDS') && user.includes('Read earlier at') && user.includes('see https://one.example/page') && recall === undefined && identity === true && follow.ctx === undefined);
+    ok('and keeps the persona, with the fetched text out of the system prompt', system.startsWith('PERSONA') && !system.includes('FETCHED-WORDS'));
     server = { step: 'reply_only' };
     await ask('and now?');
     ok('with the setting off it is an ordinary reply', !user.includes('FETCHED-WORDS'));

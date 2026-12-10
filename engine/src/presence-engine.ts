@@ -355,7 +355,7 @@ export class PresenceEngine {
     recall?: RecallParam,
     requestContext: ModelRequestContext = { mode: 'direct reply' },
     images: MessageAttachment[] = [],
-    // False for a reply that carries fetched web content: the provider is not asked to add identity text.
+    // Whether the provider may add its identity text (a custom plug's persona). Link replies ask for it too.
     allowIdentity = true,
   ): Promise<{ text: string; engine: string; model: string; memoryNodes: unknown[]; recallMs?: number; systemPrompt: string; exhausted?: boolean }> {
     // Image turns run a different chain entirely — the free NVIDIA primaries
@@ -841,9 +841,10 @@ ${judgeContract(!!stickerSection)}`;
   }
 
   /**
-   * The ambient judge when the window holds read links. As in respond()'s link path, a request that contains
-   * untrusted web text carries no persona, private notes, recall or stickers, and asks for no identity text.
-   * No ctx on any path, so nothing from it reaches the context log.
+   * The ambient judge when the window holds read links. As in respond()'s link path, the persona goes in: the
+   * voice dropped on link replies, and the persona is written to be sent in channels. Private notes, memory,
+   * recall and stickers stay out of a request with untrusted web text. Identity text IS requested from the
+   * provider, because a custom model plug (the House) adds the persona there instead of here. No ctx on any path, so nothing from it reaches the context log.
    */
   private async judgeWithLinks(
     cfg: DiscordConfig,
@@ -857,7 +858,8 @@ ${judgeContract(!!stickerSection)}`;
     const shown = renderWindowForModel(window, this.selfId);
     const now = this.now();
     const tz = cfg.timezone;
-    const system = `You are looking at a Discord channel. Nobody asked you anything: decide whether to speak at all. The recent messages show what is going on; never copy a transcript line or its speaker label.
+    const personaText = await this.personaText();
+    const system = `${personaText ? `${personaText}\n\n` : ''}You are looking at a Discord channel. Nobody asked you anything: decide whether to speak at all. The recent messages show what is going on; never copy a transcript line or its speaker label.
 ${LINK_CONTENT_RULE}
 
 Silence is your resting state. Speak only when the conversation gives a real opening, never just because a link was posted; then use what the content says, briefly. If the conversation is heavy (someone hurting, grieving, venting), give one warm line or silence. Keep it a line or two. Never copy speaker labels, usernames or numbers into your message.
@@ -874,7 +876,7 @@ ${judgeContract(false)}`;
       undefined,
       { channelId, channelName, mode: 'ambient judge' },
       collectImages(shown),
-      false,
+      true,
     );
     const silence = (reason: string, react?: string | null): JudgeResult =>
       ({ speak: false, reason, message: null, stickerId: null, react, modelChainExhausted: exhausted, linkReply: true });
@@ -1067,17 +1069,21 @@ ${say('reply.intro', { private_register: say('draft.private_register') })}${hidd
     const linked = triggerText ?? [...window].reverse().find((m) => !m.isFromMe)?.content ?? '';
     const links = await this.readLinks(cfg, place.guild_id, channelId, channelName, linked, window, !!only);
     if (links) {
-      // Keep deployment persona, private notes and recall out of a request that contains untrusted web
-      // text. The conversation stays: it is what the channel can already see.
+      // The persona goes in: the voice dropped on link replies, and the persona is written to be sent in
+      // channels. Private notes, memory, recall and stickers stay out of a request with untrusted web text,
+      // and there is no ctx. Identity is requested from the provider (allowIdentity true): a custom model plug
+      // adds the persona there, not through personaText(). The conversation stays: it is
+      // what the channel can already see.
       const shown = renderWindowForModel(window, this.selfId);
+      const personaText = await this.personaText();
       const result = await this.modelComplete(
-        `${LINK_SYSTEM_RULE}${hiddenContextLine(windowHidden(window))}`,
+        `${personaText ? `${personaText}\n\n` : ''}${LINK_SYSTEM_RULE}${hiddenContextLine(windowHidden(window))}`,
         `Recent messages (oldest first):\n${formatTranscript(shown, this.now(), cfg.timezone)}\n\nAnswer this message:\n${linked}\n\n${buildLinkBlock(links)}`,
         500,
         undefined,
         { channelId, channelName, mode: 'direct reply' },
         collectImages(shown),
-        false,
+        true,
       );
       const answer = stripAddressDeliberation(stripLeadingTranscriptEcho(result.text, shown, cfg.timezone)).trim();
       const safeAnswer = !addresseeIsOwner && leaksPrivateRegister(answer) ? '' : answer;

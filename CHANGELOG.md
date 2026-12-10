@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.2
+
+- Link replies keep the bot's persona: its own persona goes in the prompt, and a custom model provider is asked for its identity text as on an ordinary reply. Private notes, recall and stickers still stay out of any request that carries web content.
+- Migration: nothing to set; see [docs/migrating.md](docs/migrating.md).
+
 ## 2.4.1
 
 - Changed: "Send to" and "Add to context" now work on any message you pick, including one from a hidden person. Messages gathered around it are still filtered.

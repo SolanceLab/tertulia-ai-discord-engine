@@ -125,33 +125,53 @@ export function toMessageAttachments(source: unknown): MessageAttachment[] {
 export const MAX_IMAGES_PER_REPLY = 4;
 
 /**
- * How far back in the window images are collected from.
+ * How many of the newest messages in the window images may come from.
  *
- * The window is 15 messages. Collecting across all of them means one guest's
- * photo turns EVERY subsequent reply in that channel into a paid multi-image
- * call until it scrolls out — and re-sends their picture to a third party each
- * time. What the owner actually asked to be seen is the thing just posted, so only
- * the newest few messages are considered.
+ * The rule, the same for the direct reply and the ambient judge: an image is
+ * collected only if it was posted AFTER the bot's last message (`isFromMe`) AND
+ * is within the newest IMAGE_LOOKBACK_MESSAGES messages. When the bot has no
+ * message in the window, only the 8-message bound applies.
+ *
+ * Why both parts:
+ * - After the bot's last message: once the bot has spoken, nothing before that
+ *   message is ever sent again, so a photo is not re-sent to a third party on
+ *   every later reply.
+ * - The 8-message bound: while the bot stays silent, a photo can be re-sent on
+ *   at most 8 judge sweeps, then it scrolls out of view. The window is 15
+ *   messages; without a bound, one guest photo would turn every reply in the
+ *   channel into a paid multi-image call.
+ * - 8, not 3: the ambient judge writes the posted reply itself, and people
+ *   often react fast after a photo (image, then three "HAHAHA" lines). A window
+ *   of 3 pushed the image out of view and the bot said it could not make out
+ *   the images.
  */
-export const IMAGE_LOOKBACK_MESSAGES = 3;
+export const IMAGE_LOOKBACK_MESSAGES = 8;
 
 /**
  * Collect the images the model should actually look at, NEWEST FIRST, capped.
  *
- * Newest-first matters: when a window carries more images than the cap, the
- * ones worth seeing are the ones that just arrived — the trigger — not the
- * oldest still in the 15-message window. The cap bounds both token cost and
- * latency on a reply path that already has a 30s per-model timeout.
+ * Only messages after the last one with `isFromMe === true` are considered,
+ * and only among the newest `lookback` messages (see IMAGE_LOOKBACK_MESSAGES).
+ * Images are deduped by url.
+ *
+ * Newest-first matters: when more images are in range than the cap, the ones
+ * worth seeing are the ones that just arrived — the trigger. The cap bounds
+ * both token cost and latency on a reply path that already has a 30s
+ * per-model timeout.
  */
 export function collectImages(
-  messages: Array<{ attachments?: MessageAttachment[]; timestampMs?: number }>,
+  messages: Array<{ attachments?: MessageAttachment[]; timestampMs?: number; isFromMe?: boolean }>,
   max: number = MAX_IMAGES_PER_REPLY,
   lookback: number = IMAGE_LOOKBACK_MESSAGES,
 ): MessageAttachment[] {
   if (max <= 0) return [];
   const images: MessageAttachment[] = [];
   const seen = new Set<string>();
-  const oldestIndex = Math.max(0, messages.length - Math.max(1, lookback));
+  let lastMine = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.isFromMe === true) { lastMine = i; break; }
+  }
+  const oldestIndex = Math.max(lastMine + 1, messages.length - Math.max(1, lookback));
   for (let i = messages.length - 1; i >= oldestIndex; i -= 1) {
     for (const attachment of messages[i]?.attachments ?? []) {
       if (!isImageAttachment(attachment)) continue;

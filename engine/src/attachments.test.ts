@@ -135,7 +135,7 @@ function run() {
     // ── Lookback: a guest's photo must not re-bill every later reply ─────────
     {
       const many = Array.from({ length: 10 }, (_, i) => ({ attachments: [img(`i${i}`)] }));
-      const got = collectImages(many);
+      const got = collectImages(many, 20);
       ok(`only the newest ${IMAGE_LOOKBACK_MESSAGES} messages are considered`, got.length === IMAGE_LOOKBACK_MESSAGES);
       ok('an image older than the lookback is ignored',
         !got.some((image) => image.filename === 'i0.png'));
@@ -145,9 +145,7 @@ function run() {
       // conversation moves on, and later replies must not keep re-sending it.
       const stale = [
         { attachments: [img('guest-photo')] },
-        { attachments: undefined },
-        { attachments: undefined },
-        { attachments: undefined },
+        ...Array.from({ length: IMAGE_LOOKBACK_MESSAGES }, () => ({ attachments: undefined })),
       ];
       ok('a photo that has scrolled past the lookback is no longer sent',
         collectImages(stale).length === 0);
@@ -155,6 +153,34 @@ function run() {
       ok('an explicit lookback is honoured', collectImages(many, 10, 10).length === 10);
       ok('a lookback of 0 still considers the newest message (never zero-window)',
         collectImages(many, 10, 0).length === 1);
+    }
+
+    // ── Since my last message: quick reactions must not hide the image ──────
+    {
+      const text = { attachments: undefined };
+      const me = { isFromMe: true, attachments: undefined };
+      const back4 = [me, { attachments: [img('pic')] }, text, text, text];
+      const got = collectImages(back4);
+      ok('an image 4 messages back, after the bot\'s message, is collected',
+        got.length === 1 && got[0].filename === 'pic.png');
+
+      ok('an image before the bot\'s last message is not collected',
+        collectImages([{ attachments: [img('old')] }, me, text, text]).length === 0);
+
+      ok('the bot\'s message being the newest → nothing collected',
+        collectImages([{ attachments: [img('seen')] }, text, me]).length === 0);
+
+      ok('an image 9 back with no bot message is not collected (8-message bound)',
+        collectImages([{ attachments: [img('far')] }, ...Array.from({ length: 8 }, () => text)]).length === 0);
+
+      ok('with two bot messages the LAST one is the boundary',
+        collectImages([me, { attachments: [img('between')] }, me, text]).length === 0
+        && collectImages([me, me, { attachments: [img('after')] }, text]).length === 1);
+
+      const mine = [me, ...Array.from({ length: 6 }, (_, i) => ({ attachments: [img(`s${i}`)] }))];
+      const capped = collectImages(mine, 2);
+      ok('the cap is honoured since my last message', capped.length === 2);
+      ok('the cap keeps the newest', capped[0].filename === 's5.png');
     }
   }
 

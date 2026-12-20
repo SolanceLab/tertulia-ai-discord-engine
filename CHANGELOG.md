@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.3
+
+- Fixed: the bot no longer misses a picture when people react quickly after it. Images are now collected from the messages since the bot last spoke, within the newest 8 (was: the newest 3). Once the bot has spoken, nothing before its message is sent to the model again, so a picture is never re-sent after the bot has answered it.
+- Migration: nothing to set; see [docs/migrating.md](docs/migrating.md).
+
 ## 2.4.2
 
 - Link replies keep the bot's persona: its own persona goes in the prompt, and a custom model provider is asked for its identity text as on an ordinary reply. Private notes, recall and stickers still stay out of any request that carries web content.

@@ -27,6 +27,8 @@ A test (`engine/src/migrating-doc.test.ts`) fails the build when a name the engi
 
 Nothing you set stops working.
 
+New in 2.4.4, nothing to set: the Docker image now runs on Node 26.15.1 (was 22.23.4). Rebuild the image to pick it up. Outside Docker, the minimum stays Node 22.23.4.
+
 New in 2.4.3, nothing to set: images are collected from the messages since the bot last spoke, within the newest 8 (`IMAGE_LOOKBACK_MESSAGES`, was 3). A picture followed by a few quick reactions is now seen; once the bot has spoken, earlier pictures are not sent to the model again.
 
 New in 2.4.2, nothing to set: link replies now carry the persona. The bot puts its own persona in the prompt, and a custom model provider is now asked for its identity text on link replies too (the same flag as an ordinary reply). Private notes, recall and stickers still stay out of any request that carries web content.

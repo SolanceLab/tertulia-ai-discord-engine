@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.4
+
+- Changed: the Docker image moves from Node 22.23.4 to Node 26.15.1. The bot's behaviour does not change. If you run it outside Docker, the minimum stays Node 22.23.4.
+- Migration: nothing to set; rebuild the image to pick it up. See [docs/migrating.md](docs/migrating.md).
+
 ## 2.4.3
 
 - Fixed: the bot no longer misses a picture when people react quickly after it. Images are now collected from the messages since the bot last spoke, within the newest 8 (was: the newest 3). Once the bot has spoken, nothing before its message is sent to the model again, so a picture is never re-sent after the bot has answered it.
